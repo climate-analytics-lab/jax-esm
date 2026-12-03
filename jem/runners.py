@@ -1064,7 +1064,7 @@ def run(cfg: DictConfig) -> driver.RunResult:
     jem.driver.RunResult
 
     """
-    from jcm import provenance as jcm_provenance
+    import jcm.provenance as jcm_provenance
 
     # Reset both provenance registries before model construction so every
     # boundary file and fact resolved by jcm or jem lands in them, and the
