@@ -20,6 +20,8 @@ import numpy as np
 import xarray as xr
 from jax import jit
 
+from jem import provenance
+
 
 @dataclass
 class ESMFWeights:
@@ -210,7 +212,11 @@ class ESMFRegridder:
         
         finally:
             ds.close()
-        
+
+        # The weights decide what every regridded field is, so the file is an
+        # input of the run (see `jem.provenance`).
+        provenance.record_input(str(self.weight_file))
+
         # Convert to JAX arrays. The weights take the working precision of the
         # process: float64 under `jax_enable_x64`, so a float64 field is not
         # mapped through float32 weights (which would put ~1e-8 of error into

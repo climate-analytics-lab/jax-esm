@@ -35,6 +35,7 @@ from veros import VerosSetup, veros_routine
 from veros.core.operators import at, update
 from veros.core.utilities import enforce_boundaries
 
+from jem import provenance
 from jem.components.veros.setups._grid import axis_spacing_and_origin
 from jem.components.veros.setups._layers import LAYER_THICKNESSES
 from jem.tools.ocean_bathymetry import read_depth, read_wet_mask
@@ -148,6 +149,7 @@ class GridInfo:
         # discretize the domain, so it must use the true (post-rotation) latitude
         # instead -- see `set_coriolis` below.
         grid_ds = xr.open_dataset(self.scrip_grid_file)
+        provenance.record_input(str(self.scrip_grid_file))
         nlon, nlat = grid_ds["grid_dims"].to_numpy()
         nx, ny = int(nlon), int(nlat)
 
@@ -179,6 +181,7 @@ class GridInfo:
         # changed it would leave the two components disagreeing about where
         # the coast is.
         wet = read_wet_mask(self.landsea_mask_file, self.landsea_mask_threshold, ny, nx)
+        provenance.record_input(str(self.landsea_mask_file))
         landsea_mask = wet.astype(int).transpose()  # ocean=1/land=0, (xt, yt); Veros kbot wants 0 = land
 
         self.nx = nx
@@ -236,6 +239,7 @@ def _read_matching_initial_state(
             f"{initial_state_file}: {int((has_value & ~expected_wet).sum())} cells have values where this"
             f" setup is dry and {int((expected_wet & ~has_value).sum())} wet cells have none; {regenerate}"
         )
+    provenance.record_input(str(initial_state_file))
     return np.where(expected_wet, temperature, 0.0), np.where(expected_wet, salinity, 0.0)
 
 
@@ -323,6 +327,7 @@ def earth_setup(
         kbot = grid_info.landsea_mask
     else:
         depth = read_depth(bathymetry_file, grid_info.ny, grid_info.nx)
+        provenance.record_input(str(bathymetry_file))
         kbot = kbot_from_depth(depth, grid_info.landsea_mask > 0, layer_thicknesses)
 
     initial_temperature = initial_salinity = None

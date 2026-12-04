@@ -20,6 +20,15 @@ tools such as ``jcm-monitor`` discover ``*.provenance.json`` sidecars and read
 ``code.jcm.sha``, ``created``, ``run_hash``, ``inputs`` and
 ``jcm_prov_chunk_wall_seconds`` directly, without special-casing JAX-ESM.
 
+Inputs are recorded where they are read. Every function in ``jem`` that reads
+a file a model is built from calls :func:`record_input` itself, once the file
+has been accepted: the slab components' climatology and static-field loaders,
+:meth:`~jem.components.slab.grid.SlabGrid.from_scrip`, the regridding weights
+(:class:`~jem.utils.esmf_regrid.ESMFRegridder`), the wind-stress rotation
+angles and the Veros setups. A path handed down from a configuration and a
+path passed to a constructor in Python therefore end up in the same record,
+and a new reader of a run input records it the same way, at the read.
+
 Lifecycle: :func:`start_run` at run start (captures the composed config and
 resets the registries), :func:`record_input` / :func:`record_fact` during
 model build and warm-start setup, :func:`summary` for the one-line run log,

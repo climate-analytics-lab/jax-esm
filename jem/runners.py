@@ -290,9 +290,6 @@ def build_grid(node: Any, atm: JCMComponent) -> SlabGrid:
             atm.model.coords.horizontal, atm.model.terrain.fmask
         )
     mask_file = _runner_only_value(node, "land_fraction_file")
-    provenance.record_input(str(grid_file))
-    if mask_file is not None:
-        provenance.record_input(str(mask_file))
     return SlabGrid.from_scrip(
         str(grid_file),
         fractional_mask=None if mask_file is None else _land_fraction(mask_file),
@@ -1256,7 +1253,9 @@ def _land_fraction(path: str) -> Any:
             f"{sorted(map(str, dataset.data_vars))!r}, so which of them is the "
             "land fraction is ambiguous."
         )
-    return field.to_numpy()[0].transpose()
+    land_fraction = field.to_numpy()[0].transpose()
+    provenance.record_input(str(path))
+    return land_fraction
 
 
 def _coupling_timestep(cfg: DictConfig) -> jdt.Timedelta:

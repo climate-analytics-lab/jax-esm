@@ -352,6 +352,20 @@ facts merged from `jcm.provenance`, the atmosphere's effective parameter
 record, and a single `run_hash`. Set `JEM_HASH_INPUTS=1` (or
 `JCM_HASH_INPUTS=1`) to content-hash every recorded input file.
 
+An input file is recorded by the code that reads it, when the model is
+built, and not by the runner that passed its path along. A slab component's
+climatologies and static fields (`load_monthly_climatology`,
+`load_static_field`), a SCRIP grid (`SlabGrid.from_scrip`) and the land
+fraction laid over it, a regridding weight file (`ESMFRegridder`), the wind
+stress rotation angles (`read_rotation_angles`) and the grid, mask,
+bathymetry, initial state and climatology a Veros setup is built from are
+all in the record, whether a configuration named them or a script built the
+components in Python. Without `JEM_HASH_INPUTS=1` an input is identified by
+its size and modification time, which is what goes into the `run_hash`. A
+file is recorded once it has been read and accepted: one that was only
+searched for a variable, or that a loader refused, is not an input.
+jax-gcm records the atmosphere's own files the same way.
+
 `jem.provenance.start_run(cfg)` is what begins a record and the only call
 that empties one; `jem.runners.run` makes it before it builds the model. A
 run built in Python needs no such call: `run_chunked` opens the record itself

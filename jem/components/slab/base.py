@@ -25,6 +25,7 @@ import xarray as xr
 
 from jcm.date import fraction_of_year_elapsed
 
+from jem import provenance
 from jem.base.component import (
     Carry,
     CouplingTime,
@@ -242,6 +243,12 @@ def _read_field_on_grid(path, var: str, grid: SlabGrid) -> tuple[xr.DataArray, s
         path,
         var,
     )
+
+    # Recorded here, the one place every slab boundary field is read, so that
+    # a component built in Python registers its files exactly as one built
+    # from a config does, and only once the file has passed the checks above:
+    # a file the loader refused is not an input of the run.
+    provenance.record_input(str(path))
 
     order = (longitude_name, latitude_name) + ((time_name,) if time_name else ())
     return field.transpose(*order), time_name

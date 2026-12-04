@@ -31,6 +31,8 @@ import numpy as np
 import xarray as xr
 from jax import Array
 
+from jem import provenance
+
 #: Largest departure from separability, in radians, still treated as a
 #: separable lon/lat grid. 1e-6 rad is ~6 m at the Earth's surface: far below
 #: any grid spacing, and above the float32 noise of a grid whose 2-D
@@ -407,12 +409,16 @@ class SlabGrid:
             if "grid_area" in ds else None
         )
 
-        return cls(
+        grid = cls(
             fractional_mask=fractional_mask,
             latitude_radian=latitude_2d,
             longitude_radian=longitude_2d,
             cell_solid_angle=solid_angle,
         )
+        # The file is an input of any run on this grid, recorded once it has
+        # produced a valid grid (see `jem.provenance`).
+        provenance.record_input(str(scrip_file))
+        return grid
 
 
 def _reshape_scrip_field(values, ni: int, nj: int) -> Array:

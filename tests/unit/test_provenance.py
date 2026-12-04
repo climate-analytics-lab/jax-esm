@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import jax_datetime as jdt
 import numpy as np
@@ -13,14 +14,37 @@ import pytest
 import xarray as xr
 from omegaconf import OmegaConf
 
+import jem.data
 from jem import Coupler, provenance, run_chunked
 from jem.components.slab import (
     SlabOceanModel,
     SlabSeaiceModel,
 )
+from jem.components.slab.base import (
+    first_present_variable,
+    load_monthly_climatology,
+    load_static_field,
+)
+from jem.components.slab.grid import SlabGrid
+from jem.components.slab.slab_ocean_model import SlabOceanParameters
 from jem.exchangers import default_exchangers
+from jem.fluxes import read_rotation_angles
 from jem.output import write_chunk
-from tests.unit.slab_test_utils import make_grid
+from jem.utils.esmf_regrid import ESMFRegridder
+from tests.unit.slab_test_utils import (
+    LATITUDE_DEGREES,
+    LONGITUDE_DEGREES,
+    make_grid,
+    monthly_ramp,
+    write_climatology,
+)
+
+_DATA = Path(jem.data.__file__).parent
+DISPLACED_POLE_SCRIP = str(_DATA / "DisplacedPoleGrid.SCRIP.nc")
+DISPLACED_POLE_MASK = str(_DATA / "landsea_mask_fraction_DisplacedPoleGrid.nc")
+DISPLACED_POLE_WEIGHTS = str(
+    _DATA / "weight_algo-conserve_JCM_T31_to_DisplacedPoleGrid.nc")
+ROTATED_SCRIP = str(_DATA / "RotatedGaussianLatLon.SCRIP.nc")
 
 
 def _two_slabs() -> Coupler:
@@ -437,3 +461,133 @@ def test_importing_jem_provenance_does_not_import_components():
         " sorted(m for m in sys.modules if m.startswith('jem'))"
     )
     subprocess.run([sys.executable, "-c", source], check=True)
+
+
+# --- every file a model is built from records itself where it is read -------
+
+
+@pytest.fixture
+def fresh_record(monkeypatch):
+    """Give the test a record of its own, as `start_run()` gives a run."""
+    _unstarted(monkeypatch)
+    provenance.start_run()
+
+
+def _recorded() -> dict:
+    return provenance.collect()["inputs"]
+
+
+def test_a_slab_climatology_is_a_recorded_input(tmp_path, fresh_record):
+    """The shared loader records the file, so every slab component's
+    climatology is in the record however the component was built.
+    """
+    path = write_climatology(tmp_path / "sst.nc", "sst", monthly_ramp())
+    load_monthly_climatology(path, "sst", make_grid())
+    assert _recorded()[path]["size"] == (tmp_path / "sst.nc").stat().st_size
+
+
+def test_a_static_slab_field_is_a_recorded_input(tmp_path, fresh_record):
+    path = str(tmp_path / "glacier.nc")
+    xr.Dataset(
+        {"glacier": (("lat", "lon"), monthly_ramp()[0] / monthly_ramp().max())},
+        coords={"lat": LATITUDE_DEGREES, "lon": LONGITUDE_DEGREES},
+    ).to_netcdf(path)
+    load_static_field(path, "glacier", make_grid())
+    assert path in _recorded()
+
+
+def test_a_file_that_was_only_probed_or_was_refused_is_not_an_input(
+    tmp_path, fresh_record
+):
+    """Looking for a variable reads nothing into the model, and a file the
+    loader refuses never becomes part of a run.
+    """
+    path = write_climatology(tmp_path / "sst.nc", "sst", monthly_ramp())
+    assert first_present_variable(path, ("icec",)) is None
+    with pytest.raises(ValueError, match="has no variable"):
+        load_monthly_climatology(path, "icec", make_grid())
+    assert _recorded() == {}
+
+
+def _relaxed_ocean(sst_file: str) -> Coupler:
+    """Build, in Python, an ocean relaxed to ``sst_file`` and a sea ice."""
+    grid = make_grid()
+    components = {
+        "ocn": SlabOceanModel(
+            grid,
+            SlabOceanParameters(forcing_method="relaxation"),
+            sst_clim_file=sst_file,
+        ),
+        "seaice": SlabSeaiceModel(grid),
+    }
+    return Coupler(
+        components,
+        default_exchangers(components),
+        coupling_timestep=jdt.to_timedelta(1, "day"),
+        start_date=jdt.to_datetime("2000-01-01"),
+    )
+
+
+def test_replacing_a_climatologys_contents_changes_the_run_hash(tmp_path, monkeypatch):
+    """Two Python runs that differ only in what is inside the SST file, at
+    one path, are two experiments: the file is in every sidecar and in the
+    stamped attributes, and the run hashes differ.
+    """
+    monkeypatch.setenv("JEM_HASH_INPUTS", "1")
+    sst_file = tmp_path / "sst.nc"
+    records = {}
+    for name, offset in (("cold", 0.0), ("warm", 2.0)):
+        _unstarted(monkeypatch)  # each experiment is its own fresh process
+        write_climatology(sst_file, "sst", 280.0 + offset + 0.0 * monthly_ramp())
+        exp = tmp_path / name
+        run_chunked(
+            _relaxed_ocean(str(sst_file)),
+            total_time="1 day",
+            chunk="1 day",
+            output_dir=exp,
+        )
+        records[name] = json.loads(
+            (exp / "ocn-00000000.nc.provenance.json").read_text()
+        )
+        with xr.open_dataset(exp / "ocn-00000000.nc") as ds:
+            stamped = json.loads(ds.attrs["jem_prov_inputs"])
+        assert stamped[str(sst_file)]["sha256"] == (
+            records[name]["inputs"][str(sst_file)]["sha256"]
+        )
+
+    cold, warm = records["cold"], records["warm"]
+    assert cold["inputs"].keys() == warm["inputs"].keys() == {str(sst_file)}
+    assert cold["inputs"][str(sst_file)]["sha256"] != warm["inputs"][str(sst_file)]["sha256"]
+    assert cold["run_hash"] != warm["run_hash"]
+
+
+def test_a_scrip_grid_is_a_recorded_input(fresh_record):
+    SlabGrid.from_scrip(DISPLACED_POLE_SCRIP)
+    assert set(_recorded()) == {DISPLACED_POLE_SCRIP}
+
+
+def test_the_runners_grid_records_its_grid_and_its_land_fraction(fresh_record):
+    """`grid_file` and `land_fraction_file` are each recorded by what reads them."""
+    from jem import runners
+
+    node = OmegaConf.create(
+        {"grid_file": DISPLACED_POLE_SCRIP, "land_fraction_file": DISPLACED_POLE_MASK}
+    )
+    runners.build_grid(node, atm=None)
+    assert set(_recorded()) == {DISPLACED_POLE_SCRIP, DISPLACED_POLE_MASK}
+
+
+def test_a_regridding_weight_file_is_a_recorded_input(fresh_record):
+    ESMFRegridder(DISPLACED_POLE_WEIGHTS)
+    assert set(_recorded()) == {DISPLACED_POLE_WEIGHTS}
+
+
+def test_a_wind_stress_rotation_file_is_a_recorded_input(fresh_record):
+    read_rotation_angles(ROTATED_SCRIP)
+    assert set(_recorded()) == {ROTATED_SCRIP}
+
+
+def test_a_rotation_file_without_angles_is_not_an_input(fresh_record):
+    with pytest.raises(KeyError, match="grid_cos_angle"):
+        read_rotation_angles(DISPLACED_POLE_SCRIP)
+    assert _recorded() == {}
