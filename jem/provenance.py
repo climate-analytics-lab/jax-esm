@@ -3,10 +3,10 @@
 Records what actually produced a coupled output file — code versions (git SHA,
 branch and dirty state of every editable install *actually imported*, including
 ``jem``, ``jcm`` and ``veros``), precision and hardware, the resolved input
-files and warm-start checkpoints, run-shaping facts, the atmosphere's effective
-parameter values, and a single ``run_hash`` — and writes it both as netCDF
-global attributes and as a ``<output>.provenance.json`` sidecar carrying the
-fully composed config.
+files and warm-start checkpoints, run-shaping facts, every component's
+effective parameter values, and a single ``run_hash`` — and writes it both as
+netCDF global attributes and as a ``<output>.provenance.json`` sidecar carrying
+the fully composed config.
 
 When ``jcm`` is imported (any run with a JCM atmosphere), this module merges
 everything :mod:`jcm.provenance` recorded during ``jcm.runners.build_model``
@@ -29,6 +29,14 @@ angles and the Veros setups. A path handed down from a configuration and a
 path passed to a constructor in Python therefore end up in the same record,
 and a new reader of a run input records it the same way, at the read.
 
+Parameters are recorded from where the run reads them. The atmosphere's are
+jax-gcm's own record, read back from its dataset
+(:func:`read_params_from_datasets`); every other component's are the
+``carry["params"]`` the run starts from, described by :func:`describe_params`.
+A run built in Python has no composed config to say what its parameters were,
+so the carry is the only place two such runs that differ in a parameter can be
+told apart.
+
 Lifecycle: :func:`start_run` at run start (captures the composed config and
 resets the registries), :func:`record_input` / :func:`record_fact` during
 model build and warm-start setup, :func:`summary` for the one-line run log,
@@ -46,12 +54,14 @@ run's inputs, facts and creation time.
 
 from __future__ import annotations
 
+import dataclasses
 import getpass
 import hashlib
 import json
 import logging
 import os
 import platform
+import re
 import socket
 import subprocess
 import sys
@@ -60,6 +70,8 @@ from datetime import datetime, timezone
 from importlib import metadata
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +106,13 @@ _ENV_FLAGS = ("JAX_ENABLE_X64", "MAM4_JAX_ENABLE_X64", "XLA_FLAGS", "JCM_CACHE_D
 #: Both the JEM name and JCM's name are honoured so a user running both repos
 #: needs only one knob.
 _HASH_INPUTS_ENVS = ("JEM_HASH_INPUTS", "JCM_HASH_INPUTS")
+
+#: An array parameter of at most this many elements is recorded by value, and
+#: a larger one by digest: jax-gcm's threshold, so one record reads one way.
+_PARAM_ARRAY_MAX_ELEMENTS = 64
+
+#: The ``at 0x...`` of a default ``repr``, which differs between two runs.
+_OBJECT_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 _state: dict[str, Any] = {"base": None, "inputs": {}, "facts": {}}
 
@@ -462,14 +481,119 @@ def summary() -> str:
     return "; ".join(parts)
 
 
+def describe_params(params: Any, prefix: str) -> dict[str, Any]:
+    """Return a component's parameters as a flat record, by dotted key.
+
+    Keys are ``<prefix>.<field>``, with one more dotted name per level of
+    nesting, which is the layout of jax-gcm's parameter record (there
+    ``<term>.<variable>.<field>``), so a coupled run's sidecar holds one flat
+    ``params`` block for all its components.
+
+    Parameters
+    ----------
+    params : Any
+        A component's ``carry["params"]``: a dataclass (the slab models'
+        ``flax.struct`` parameter classes), a mapping, a sequence, or any
+        nesting of them.
+    prefix : str
+        What every key starts with: the component's name in its coupler.
+
+    Returns
+    -------
+    dict
+        One entry per field, static fields included: a ``pytree_node=False``
+        flag such as ``forcing_method`` selects the equations a run integrates
+        and is as much a part of its identity as a number is. A scalar is
+        recorded as its value. An array is recorded as its shape and dtype
+        with its values, or with a SHA-256 of its bytes when it has more than
+        64 elements.
+
+    Notes
+    -----
+    A field that is a pytree leaf is described as the array JAX makes of it,
+    in the process's working precision. That is the value the run integrates,
+    and it is what makes a record repeatable: a parameter is a Python float in
+    the carry a run starts cold from and a working-precision array in the
+    carry a checkpoint restores, and described as given the two would differ
+    in a float32 run (``0.1`` against ``0.10000000149011612``), giving a
+    resumed run a different ``run_hash`` from its own first chunk.
+
+    """
+    record: dict[str, Any] = {}
+    _describe_into(record, prefix, params, carried=True)
+    return record
+
+
+def _describe_into(record: dict[str, Any], key: str, value: Any, *, carried: bool) -> None:
+    """Add ``value`` to ``record`` under ``key``, one entry per leaf.
+
+    ``carried`` says whether the value is part of the pytree, and so passes
+    through the run as an array, or is static aux data that stays the Python
+    object it is. Everything inside a static field is static.
+    """
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # `dataclasses.fields`, not a pytree flatten: a flatten never sees a
+        # static field, and it names a `tree_math.struct`'s leaves by index.
+        for field in dataclasses.fields(value):
+            _describe_into(
+                record, f"{key}.{field.name}", getattr(value, field.name),
+                carried=carried and field.metadata.get("pytree_node", True),
+            )
+    elif isinstance(value, Mapping):
+        for name, item in value.items():
+            _describe_into(record, f"{key}.{name}", item, carried=carried)
+    elif isinstance(value, (list, tuple)):
+        # A NamedTuple's fields have names; any other sequence's have indices.
+        names = getattr(value, "_fields", range(len(value)))
+        for name, item in zip(names, value):
+            _describe_into(record, f"{key}.{name}", item, carried=carried)
+    else:
+        record[key] = _describe_leaf(value, carried=carried)
+
+
+def _describe_leaf(value: Any, *, carried: bool) -> Any:
+    """Return one parameter value in a form JSON holds and a hash can repeat."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, (int, float)) and not carried:
+        return value
+    try:
+        if carried:
+            import jax.numpy as jnp
+
+            array = np.asarray(jnp.asarray(value))
+        else:
+            array = np.asarray(value)
+    except TypeError:
+        # Not a number or an array of them (a callable held as a static
+        # field): its repr names it, less the address that changes per run.
+        return _OBJECT_ADDRESS.sub("", repr(value))[:200]
+    if array.dtype == object:
+        return _OBJECT_ADDRESS.sub("", repr(value))[:200]
+    if array.ndim == 0:
+        return array.item()
+    # Shape and dtype are part of the value: without them a (2, 3) array reads
+    # the same as the (3, 2) one with the same bytes.
+    described: dict[str, Any] = {"shape": list(array.shape), "dtype": str(array.dtype)}
+    if array.size <= _PARAM_ARRAY_MAX_ELEMENTS:
+        described["values"] = array.ravel().tolist()
+    else:
+        described["sha256"] = hashlib.sha256(
+            np.ascontiguousarray(array).tobytes()
+        ).hexdigest()
+    return described
+
+
 def read_params_from_datasets(datasets: Mapping[str, Any]) -> dict[str, Any] | None:
     """Extract the atmosphere's parameter record from a chunk's datasets, if present.
 
     :meth:`jem.components.jcm.component.JCMComponent.to_xarray` delegates to
     ``ModelPredictions.to_xarray``, which already stamps ``jcm_prov_params``
-    onto the atmosphere dataset. Reading it back here keeps the sidecar's
-    ``params`` and ``run_hash`` consistent with the atmosphere netCDF file
-    without re-walking the physics tree on every chunk.
+    onto the atmosphere dataset. Reading it back here puts the atmosphere's
+    parameters in the sidecar exactly as its netCDF file carries them, without
+    re-walking the physics tree on every chunk. The other components'
+    parameters are not in any dataset: :func:`jem.driver.run_chunked` adds
+    them from the carry (:func:`describe_params`).
     """
     for ds in datasets.values():
         blob = getattr(ds, "attrs", {}).get("jcm_prov_params")
@@ -505,6 +629,13 @@ def attrs(
         out["jem_prov_chunk_wall_seconds"] = rounded
     for key, value in prov["facts"].items():
         out[f"jem_prov_{key}"] = str(value)
+    if params:
+        # The parameter record goes in the sidecar, like the composed config
+        # below (with a full atmosphere it is as large); the hash makes "same
+        # parameters" checkable from the attributes of any component's file.
+        out["jem_prov_params_sha"] = hashlib.sha256(
+            json.dumps(params, sort_keys=True, default=str).encode()
+        ).hexdigest()[:12]
     if prov["config_yaml"] is not None:
         # The composed config is too large for attributes (it goes in the
         # sidecar); the hash makes "same config" checkable from attrs.

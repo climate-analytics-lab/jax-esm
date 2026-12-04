@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import jax.numpy as jnp
 import jax_datetime as jdt
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ import xarray as xr
 from omegaconf import OmegaConf
 
 import jem.data
-from jem import Coupler, provenance, run_chunked
+from jem import Coupler, driver, provenance, run_chunked
 from jem.components.slab import (
     SlabOceanModel,
     SlabSeaiceModel,
@@ -47,11 +48,11 @@ DISPLACED_POLE_WEIGHTS = str(
 ROTATED_SCRIP = str(_DATA / "RotatedGaussianLatLon.SCRIP.nc")
 
 
-def _two_slabs() -> Coupler:
+def _two_slabs(ocean_parameters: SlabOceanParameters | None = None) -> Coupler:
     """Build a minimal ocean + seaice coupler with no atmosphere or external data."""
     grid = make_grid()
     components = {
-        "ocn": SlabOceanModel(grid),
+        "ocn": SlabOceanModel(grid, ocean_parameters),
         "seaice": SlabSeaiceModel(grid),
     }
     return Coupler(
@@ -591,3 +592,193 @@ def test_a_rotation_file_without_angles_is_not_an_input(fresh_record):
     with pytest.raises(KeyError, match="grid_cos_angle"):
         read_rotation_angles(DISPLACED_POLE_SCRIP)
     assert _recorded() == {}
+
+
+# --- the parameters a run integrates are in its record ----------------------
+
+
+def _first_ocean_record(directory: Path) -> tuple[dict, dict]:
+    """Return the sidecar and the stamped attributes of the ocean's first chunk."""
+    sidecar = json.loads((directory / "ocn-00000000.nc.provenance.json").read_text())
+    with xr.open_dataset(directory / "ocn-00000000.nc") as ds:
+        return sidecar, dict(ds.attrs)
+
+
+def test_describe_params_names_every_field_static_ones_included():
+    record = provenance.describe_params(
+        SlabOceanParameters(relaxation_time=30 * 86400.0, forcing_method="relaxation"),
+        "ocn",
+    )
+    assert set(record) == {
+        "ocn.relaxation_time",
+        "ocn.mixed_layer_depth_min",
+        "ocn.mixed_layer_depth_max",
+        "ocn.initial_sst",
+        "ocn.forcing_method",
+        "ocn.clamp_at_freezing",
+    }
+    assert record["ocn.relaxation_time"] == 30 * 86400.0
+    assert record["ocn.forcing_method"] == "relaxation"
+    assert record["ocn.clamp_at_freezing"] is False
+    json.dumps(record)  # every value is one a sidecar can hold
+
+
+def test_a_parameter_reads_the_same_as_a_python_float_and_as_an_array():
+    """0.1 is not a float32, so this is the case a float32 run would split on."""
+    as_float = provenance.describe_params(SlabOceanParameters(initial_sst=0.1), "ocn")
+    as_array = provenance.describe_params(
+        SlabOceanParameters(initial_sst=jnp.asarray(0.1)), "ocn"
+    )
+    assert as_float == as_array
+
+
+def test_an_array_parameter_is_recorded_by_value_when_small_and_by_digest_when_large():
+    profile = np.arange(6.0).reshape(2, 3)
+    small = provenance.describe_params({"profile": profile}, "land")["land.profile"]
+    assert small["shape"] == [2, 3]
+    assert small["values"] == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    # The same bytes in another shape are another parameter.
+    turned = provenance.describe_params({"profile": profile.reshape(3, 2)}, "land")
+    assert turned["land.profile"] != small
+
+    field = np.zeros((8, 16))
+    large = provenance.describe_params({"field": field}, "land")["land.field"]
+    assert "values" not in large and large["shape"] == [8, 16]
+    field[3, 5] = 1.0e-3
+    changed = provenance.describe_params({"field": field}, "land")["land.field"]
+    assert changed["sha256"] != large["sha256"]
+
+
+def test_a_parameter_that_is_not_a_value_is_named_without_its_address():
+    record = provenance.describe_params({"closure": object()}, "land")
+    assert record == {"land.closure": "<object object>"}
+
+
+def test_the_carried_record_is_the_same_before_and_after_the_run_steps():
+    """A resume reads the parameters from a carry that has been through a scan."""
+    coupler = _two_slabs(SlabOceanParameters(initial_sst=280.1))
+    cold = coupler.initialize()
+    stepped, _ = coupler.generate_trajectory_function(2)(cold)
+    record = driver._carried_params(coupler, cold)
+    assert record == driver._carried_params(coupler, stepped)
+    assert {key.split(".")[0] for key in record} == {"ocn", "seaice"}
+
+
+def test_a_nested_couplers_parameters_are_named_under_it():
+    inner = _two_slabs()
+    outer = Coupler(
+        {"slabs": inner},
+        {},
+        coupling_timestep=jdt.to_timedelta(1, "day"),
+        start_date=jdt.to_datetime("2000-01-01"),
+    )
+    record = driver._carried_params(outer, outer.initialize())
+    assert "slabs/ocn.relaxation_time" in record
+    assert all(key.startswith("slabs/") for key in record)
+
+
+@pytest.mark.parametrize(
+    "changed", [{"initial_sst": 290.0}, {"relaxation_time": 30 * 86400.0}]
+)
+def test_changing_a_slab_parameter_in_python_changes_the_run_hash(
+    tmp_path, monkeypatch, changed
+):
+    """Two runs built in Python that differ in one slab parameter are two
+    experiments: the parameter is in every sidecar, and the run hashes and the
+    stamped parameter digests differ.
+    """
+    sidecars, stamped = {}, {}
+    for name, parameters in (
+        ("default", SlabOceanParameters()),
+        ("changed", SlabOceanParameters(**changed)),
+    ):
+        _unstarted(monkeypatch)  # each experiment is its own fresh process
+        run_chunked(
+            _two_slabs(parameters),
+            total_time="1 day",
+            chunk="1 day",
+            output_dir=tmp_path / name,
+            checkpoint_path=None,
+        )
+        sidecars[name], stamped[name] = _first_ocean_record(tmp_path / name)
+        assert stamped[name]["jem_prov_run_hash"] == sidecars[name]["run_hash"]
+        seaice = json.loads(
+            (tmp_path / name / "seaice-00000000.nc.provenance.json").read_text()
+        )
+        assert seaice["params"] == sidecars[name]["params"]
+
+    ((field, value),) = changed.items()
+    assert sidecars["changed"]["params"][f"ocn.{field}"] == value
+    assert sidecars["default"]["params"][f"ocn.{field}"] != value
+    assert sidecars["default"]["run_hash"] != sidecars["changed"]["run_hash"]
+    assert (
+        stamped["default"]["jem_prov_params_sha"]
+        != stamped["changed"]["jem_prov_params_sha"]
+    )
+
+
+def test_the_record_holds_the_parameters_in_the_carry_the_run_was_given(
+    tmp_path, fresh_record
+):
+    """`Coupler.initialize` can be handed parameters the component was not built with."""
+    coupler = _two_slabs()
+    carry = coupler.initialize({"ocn": SlabOceanParameters(initial_sst=290.0)})
+    run_chunked(
+        coupler,
+        total_time="1 day",
+        chunk="1 day",
+        output_dir=tmp_path,
+        initial_carry=carry,
+        checkpoint_path=None,
+    )
+    sidecar, _ = _first_ocean_record(tmp_path)
+    assert sidecar["params"]["ocn.initial_sst"] == 290.0
+
+
+def test_a_resumed_run_records_the_parameters_of_its_checkpoint(tmp_path, monkeypatch):
+    """A resume integrates the checkpoint's parameters, so those are its record's.
+
+    The components the resuming process builds have drifted from the ones the
+    run began with, and the run is still the one experiment: the second chunk
+    has the first chunk's parameters and its run hash.
+    """
+    began_with = SlabOceanParameters(relaxation_time=30 * 86400.0)
+    _unstarted(monkeypatch)
+    run_chunked(
+        _two_slabs(began_with), total_time="1 day", chunk="1 day", output_dir=tmp_path
+    )
+    first, _ = _first_ocean_record(tmp_path)
+
+    _unstarted(monkeypatch)
+    run_chunked(
+        _two_slabs(SlabOceanParameters()),
+        total_time="2 days",
+        chunk="1 day",
+        output_dir=tmp_path,
+    )
+    second = json.loads((tmp_path / "ocn-00000001.nc.provenance.json").read_text())
+
+    assert second["params"]["ocn.relaxation_time"] == 30 * 86400.0
+    assert second["params"] == first["params"]
+    assert second["run_hash"] == first["run_hash"]
+
+
+def test_the_atmospheres_parameters_and_the_carried_ones_share_the_record(
+    tmp_path, monkeypatch, fresh_record
+):
+    """What jax-gcm stamped on the atmosphere's dataset is kept beside the slabs'."""
+    monkeypatch.setattr(
+        provenance,
+        "read_params_from_datasets",
+        lambda datasets: {"speedy_convection.params.psmin": 0.8},
+    )
+    run_chunked(
+        _two_slabs(),
+        total_time="1 day",
+        chunk="1 day",
+        output_dir=tmp_path,
+        checkpoint_path=None,
+    )
+    sidecar, _ = _first_ocean_record(tmp_path)
+    assert sidecar["params"]["speedy_convection.params.psmin"] == 0.8
+    assert "ocn.relaxation_time" in sidecar["params"]

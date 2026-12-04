@@ -348,9 +348,24 @@ run through `jem.runners.run`), git SHAs and dirty-tree fingerprints for
 precision and device environment, resolved input files (with forced
 content SHA-256 digests for warm-start initial conditions — both
 `atmosphere.init.file` and `coupled_run.initial_condition`), run-shaping
-facts merged from `jcm.provenance`, the atmosphere's effective parameter
-record, and a single `run_hash`. Set `JEM_HASH_INPUTS=1` (or
+facts merged from `jcm.provenance`, every component's effective parameter
+values, and a single `run_hash`. Set `JEM_HASH_INPUTS=1` (or
 `JCM_HASH_INPUTS=1`) to content-hash every recorded input file.
+
+The parameters in the record are the ones the run integrates. The
+atmosphere's are jax-gcm's own record, keyed `<term>.<variable>.<field>`.
+Every other component's are read from the carry the run starts from
+(`carry["params"]`) and keyed `<component>.<field>` — `ocn.relaxation_time`,
+or `<coupler>/<component>.<field>` inside a nested coupler — with static
+fields such as `forcing_method` included. Reading the carry, not the
+component, is what makes the record right for parameters chosen after
+construction (`Coupler.initialize({"ocn": params})`, an `initial_carry`) and
+for a resumed run, which integrates its checkpoint's parameters whatever the
+components were rebuilt with. A scalar is recorded as its value in the run's
+precision, an array of up to 64 elements as its values with its shape and
+dtype, and a larger one as its shape, dtype and SHA-256. The whole record is
+in the sidecar and in the `run_hash`; the netCDF attributes carry its digest,
+`jem_prov_params_sha`.
 
 An input file is recorded by the code that reads it, when the model is
 built, and not by the runner that passed its path along. A slab component's
@@ -375,6 +390,17 @@ so a warm start named with `initial_condition` is in the sidecars and in the
 per process, so a script that makes several runs calls
 `jem.provenance.start_run()` before it builds each model, or a later run's
 record carries the earlier run's inputs and creation time.
+
+Without a composed config, the record of a run built in Python holds its
+code, its input files and the parameters in its carry, and nothing else the
+script chose: the coupling timestep, the workflow, a grid built from
+coordinates, the settings of a Veros setup, and any other constructor
+argument that is neither a carried parameter nor a file are not recorded, so
+two such runs that differ only in one of those share a `run_hash`. A script that wants its choices on record passes
+them as a config, `jem.provenance.start_run(OmegaConf.create({...}))`, before
+it builds the model; that config is stored in the sidecars and is part of the
+`run_hash`. A named configuration run through `jem.main` records all of them
+in its composed config.
 
 One gap remains for a run built in Python with a JCM atmosphere:
 `jcm.provenance.collect()` still empties jax-gcm's own registries the first
