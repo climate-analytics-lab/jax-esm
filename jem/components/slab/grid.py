@@ -76,6 +76,20 @@ def _separable_axes(
     return (longitude_axis, latitude_axis) if separable else None
 
 
+def in_working_precision(values) -> Array:
+    """Return ``values`` as an array of the process's working float precision.
+
+    ``dtype=float`` is the working precision of the process (float64 under
+    ``jax_enable_x64``, otherwise float32), not that of wherever the values
+    came from. A component seeds its state and its derived fields from a
+    grid's mask and from the climatologies it reads, and its step computes in
+    the working precision, so a float32 array kept at its own dtype under
+    ``jax_enable_x64`` gives an initial carry whose first step returns
+    float64, which ``lax.scan`` rejects.
+    """
+    return jnp.asarray(values, dtype=float)
+
+
 @dataclass
 class SlabGrid:
     """Grid information needed by slab models.
@@ -100,7 +114,10 @@ class SlabGrid:
     ----------
     fractional_mask : jax.Array
         Fraction of each grid cell occupied by land, in [0, 1], shaped
-        ``(n_lon, n_lat)``.
+        ``(n_lon, n_lat)``. Like the other three array fields it is held in
+        the working precision of the process (float64 under
+        ``jax_enable_x64``, otherwise float32) whatever dtype it was given
+        in: see :func:`in_working_precision`.
     latitude_radian : jax.Array
         2-D latitudes in radians, matching ``fractional_mask.shape``.
     longitude_radian : jax.Array
@@ -130,7 +147,26 @@ class SlabGrid:
     cell_solid_angle: Array | None = field(default=None)
 
     def __post_init__(self):
-        """Check the shapes agree and work out whether the grid is separable."""
+        """Put the arrays in the working precision, check them, and work out
+        whether the grid is separable.
+        """
+        # Every construction path ends here, so this is where the fields a
+        # component computes with take the run's precision rather than their
+        # source's. The source is not JEM's to choose: a mask is whatever
+        # dtype the atmosphere's terrain or a mask file holds (and what a
+        # file decodes to changes between xarray versions), and a SCRIP
+        # file's coordinates and areas are whatever it was written in.
+        #
+        # The 1-D axes are the exception (see the class docstring): they are
+        # derived below from the coordinates as given, so a float64 pair
+        # keeps its last bits in a float32 run.
+        longitude_as_given, latitude_as_given = self.longitude_radian, self.latitude_radian
+        self.fractional_mask = in_working_precision(self.fractional_mask)
+        self.latitude_radian = in_working_precision(self.latitude_radian)
+        self.longitude_radian = in_working_precision(self.longitude_radian)
+        if self.cell_solid_angle is not None:
+            self.cell_solid_angle = in_working_precision(self.cell_solid_angle)
+
         if self.latitude_radian.shape != self.fractional_mask.shape:
             raise ValueError(
                 f"latitude_radian has shape {tuple(self.latitude_radian.shape)} but "
@@ -146,10 +182,10 @@ class SlabGrid:
                 "A SlabGrid is 2-D (n_lon, n_lat); got fractional_mask with shape "
                 f"{tuple(self.fractional_mask.shape)}."
             )
-        # Every construction path ends here, so the value check lives here
-        # too: a fill value (-1), a percentage or a NaN would otherwise pass
-        # straight into the masks and the land-fraction arithmetic as a
-        # plausible-looking but wrong land/ocean domain.
+        # The value check lives here for the same reason: a fill value (-1),
+        # a percentage or a NaN would otherwise pass straight into the masks
+        # and the land-fraction arithmetic as a plausible-looking but wrong
+        # land/ocean domain.
         mask = np.asarray(self.fractional_mask)
         if not np.all(np.isfinite(mask)):
             raise ValueError("fractional_mask contains non-finite values.")
@@ -170,7 +206,7 @@ class SlabGrid:
                 raise ValueError("cell_solid_angle must be finite and positive.")
 
         if self.longitude_axis_radian is None or self.latitude_axis_radian is None:
-            axes = _separable_axes(self.longitude_radian, self.latitude_radian)
+            axes = _separable_axes(longitude_as_given, latitude_as_given)
             if axes is not None:
                 self.longitude_axis_radian, self.latitude_axis_radian = axes
 
