@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -782,3 +783,63 @@ def test_the_atmospheres_parameters_and_the_carried_ones_share_the_record(
     sidecar, _ = _first_ocean_record(tmp_path)
     assert sidecar["params"]["speedy_convection.params.psmin"] == 0.8
     assert "ocn.relaxation_time" in sidecar["params"]
+
+
+# --- a run's own output does not change the code it is recorded as ----------
+
+
+def _git(repository: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repository), "-c", "user.name=test",
+         "-c", "user.email=test@example.invalid", *args],
+        check=True, capture_output=True,
+    )
+
+
+@pytest.fixture
+def clean_checkout(tmp_path, monkeypatch) -> Path:
+    """Make a committed, clean git checkout of a package the record probes."""
+    repository = tmp_path / "checkout"
+    (repository / "package").mkdir(parents=True)
+    (repository / "package" / "__init__.py").write_text("value = 1\n")
+    _git(repository, "init", "--quiet")
+    _git(repository, "add", "--all")
+    _git(repository, "commit", "--quiet", "--message", "initial")
+    monkeypatch.setitem(
+        sys.modules,
+        "package",
+        types.SimpleNamespace(__file__=str(repository / "package" / "__init__.py")),
+    )
+    monkeypatch.setattr(provenance, "_EDITABLE_LIBS", ("package",))
+    _unstarted(monkeypatch)
+    provenance.start_run()
+    return repository
+
+
+def test_sidecars_written_inside_a_clean_checkout_keep_one_run_hash(clean_checkout):
+    """The first sidecar is an untracked file in the tree the next one probes."""
+    output = clean_checkout / "output"
+    params = {"ocn.relaxation_time": 5184000.0}
+    stamped = provenance.attrs(params)
+    sidecars = [
+        json.loads(provenance.write_sidecar(output / name, params).read_text())
+        for name in ("ocn-00000000.nc", "seaice-00000000.nc", "ocn-00000001.nc")
+    ]
+    assert {record["run_hash"] for record in sidecars} == {stamped["jem_prov_run_hash"]}
+    assert [record["code"]["package"]["dirty"] for record in sidecars] == [False] * 3
+    assert all("dirty_diff_sha" not in record["code"]["package"] for record in sidecars)
+
+
+def test_a_change_to_a_tracked_file_is_still_a_different_code_state(clean_checkout):
+    clean = provenance.collect()
+    (clean_checkout / "package" / "__init__.py").write_text("value = 2\n")
+    edited = provenance.collect()
+    assert edited["code"]["package"]["dirty"] is True
+    assert "dirty_diff_sha" in edited["code"]["package"]
+    assert edited["run_hash"] != clean["run_hash"]
+
+    # Staging the change does not make the tree clean again.
+    _git(clean_checkout, "add", "--all")
+    staged = provenance.collect()
+    assert staged["code"]["package"] == edited["code"]["package"]
+    assert staged["run_hash"] == edited["run_hash"]

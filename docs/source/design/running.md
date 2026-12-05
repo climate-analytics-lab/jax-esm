@@ -344,7 +344,10 @@ for downstream throughput readers) onto every chunk dataset it writes and
 writes a `<component>-<first step:08d>.nc.provenance.json` sidecar beside
 each `.nc` file. The sidecar carries the full composed Hydra config (when
 run through `jem.runners.run`), git SHAs and dirty-tree fingerprints for
-`jem`, `jcm`, `veros` and any other imported editable libraries, the JAX
+`jem`, `jcm`, `veros` and any other imported editable libraries (`jem`'s
+tree is dirty when a *tracked* file differs from `HEAD`: an untracked file
+is not code state, which is what lets a run write its output inside the
+checkout without changing its own `run_hash`), the JAX
 precision and device environment, resolved input files (with forced
 content SHA-256 digests for warm-start initial conditions — both
 `atmosphere.init.file` and `coupled_run.initial_condition`), run-shaping

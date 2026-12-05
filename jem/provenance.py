@@ -135,7 +135,12 @@ def _hash_inputs_enabled() -> bool:
 
 
 def _probe_module(name: str) -> dict[str, Any] | None:
-    """Return path + version + git SHA/branch/dirty for one imported library."""
+    """Return path + version + git SHA/branch/dirty for one imported library.
+
+    ``dirty`` is whether a tracked file differs from ``HEAD``, staged or not.
+    A file git does not track is not part of the code state recorded here, so
+    a module that is imported but was never added is not seen.
+    """
     mod = sys.modules.get(name)
     mod_file = getattr(mod, "__file__", None) if mod is not None else None
     if not mod_file:
@@ -152,7 +157,15 @@ def _probe_module(name: str) -> dict[str, Any] | None:
     if top:
         entry["sha"] = _git(top, "rev-parse", "HEAD")
         entry["branch"] = _git(top, "rev-parse", "--abbrev-ref", "HEAD")
-        status = _git(top, "status", "--porcelain")
+        # Tracked files only. A run's own output is untracked files -- the
+        # sidecars this module writes, a checkpoint -- and it can be written
+        # anywhere, including inside this tree: counted, the first sidecar
+        # of a run in a clean checkout would turn the tree dirty and give
+        # every later one, and every later chunk, another `run_hash`. The
+        # fingerprint below never covered an untracked file's contents
+        # anyway (`git diff HEAD` shows tracked changes only), so `dirty`
+        # now says exactly what `dirty_diff_sha` fingerprints.
+        status = _git(top, "status", "--porcelain", "--untracked-files=no")
         entry["dirty"] = bool(status)
         if status:
             # Distinguish two dirty trees without shipping the diff.
