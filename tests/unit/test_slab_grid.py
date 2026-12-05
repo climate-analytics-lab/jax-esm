@@ -2,7 +2,9 @@
 
 from pathlib import Path
 
+import jax
 import jax.numpy as jnp
+import jax_datetime as jdt
 import numpy as np
 import pytest
 import xarray as xr
@@ -11,7 +13,9 @@ import jem.data
 from jcm.physics.speedy.speedy_coords import get_speedy_coords
 from jcm.terrain import TerrainData
 from jcm.utils import data_to_xarray
+from jem.base.coupler import Coupler
 from jem.components.slab import grid as grid_module
+from jem.components.slab.bucket_land_model import BucketLandModel
 from jem.components.slab.grid import SlabGrid, to_degrees
 from jem.components.slab.slab_ocean_model import SlabOceanModel
 from jem.components.slab.slab_seaice_model import SlabSeaiceModel
@@ -19,6 +23,7 @@ from tests.unit.slab_test_utils import (
     make_grid,
     run_steps,
     time_axis,
+    tree_signature,
 )
 
 DATA = Path(jem.data.__file__).parent
@@ -372,3 +377,113 @@ def test_explicit_scrip_mask_is_validated(bad_value):
             latitude_radian=good.latitude_radian,
             longitude_radian=good.longitude_radian,
         )
+
+
+@pytest.fixture
+def restore_x64():
+    """Put `jax_enable_x64` back after a test that sets it.
+
+    The flag is process-global, so a test that chooses a precision would
+    otherwise choose it for every test that runs after it.
+    """
+    before = jax.config.read("jax_enable_x64")
+    yield
+    jax.config.update("jax_enable_x64", before)
+
+
+def _grid_arrays(dtype) -> dict:
+    """Return the four array fields of a 4x3 grid with a coast cell, in ``dtype``."""
+    grid = make_grid()
+    mask = np.zeros(grid.shape)
+    mask[0, 0], mask[1, 0] = 1.0, 0.5
+    return {
+        "fractional_mask": mask.astype(dtype),
+        "latitude_radian": np.asarray(grid.latitude_radian, dtype=dtype),
+        "longitude_radian": np.asarray(grid.longitude_radian, dtype=dtype),
+        "cell_solid_angle": np.asarray(grid.cell_solid_angle, dtype=dtype),
+    }
+
+
+@pytest.mark.parametrize("x64, working", [(True, "float64"), (False, "float32")])
+@pytest.mark.parametrize("given", ["float32", "float64"])
+def test_a_grid_holds_its_arrays_in_the_working_precision(
+    x64, working, given, restore_x64
+):
+    """The mask, coordinates and solid angle take the run's precision, not
+    their source's.
+
+    A mask arrives in whatever dtype the atmosphere's terrain or a file holds.
+    Kept at float32 in a float64 run, it makes every field a component
+    derives from it float32 in the initial carry and float64 after a step.
+    """
+    jax.config.update("jax_enable_x64", x64)
+    grid = SlabGrid(**_grid_arrays(given))
+    for name in ("fractional_mask", "latitude_radian", "longitude_radian",
+                 "cell_solid_angle"):
+        assert str(getattr(grid, name).dtype) == working, name
+    # The 1-D axes are metadata for the output coordinates, kept in float64.
+    assert grid.longitude_axis_radian.dtype == np.float64
+    assert grid.latitude_axis_radian.dtype == np.float64
+
+
+def test_float64_coordinates_keep_their_last_bits_in_the_axes_of_a_float32_run(
+    restore_x64,
+):
+    """The 1-D axes come from the coordinates as given, before they are cast."""
+    jax.config.update("jax_enable_x64", False)
+    arrays = _grid_arrays("float64")
+    grid = SlabGrid(**arrays)
+    np.testing.assert_array_equal(
+        grid.longitude_axis_radian, arrays["longitude_radian"][:, 0])
+    np.testing.assert_array_equal(
+        grid.latitude_axis_radian, arrays["latitude_radian"][0, :])
+
+
+def test_from_coords_puts_a_float32_terrain_mask_in_the_working_precision(
+    t31_coords, restore_x64
+):
+    jax.config.update("jax_enable_x64", True)
+    mask = np.asarray(TerrainData.from_file(str(T31_TERRAIN), t31_coords).fmask, dtype=np.float32)
+    assert SlabGrid.from_coords(t31_coords.horizontal, mask).fractional_mask.dtype == jnp.float64
+
+
+def test_from_scrip_puts_a_float32_mask_in_the_working_precision(restore_x64):
+    jax.config.update("jax_enable_x64", True)
+    shape = SlabGrid.from_scrip(str(DISPLACED_POLE_SCRIP)).shape
+    grid = SlabGrid.from_scrip(
+        str(DISPLACED_POLE_SCRIP), fractional_mask=np.zeros(shape, dtype=np.float32))
+    for name in ("fractional_mask", "latitude_radian", "longitude_radian",
+                 "cell_solid_angle"):
+        assert getattr(grid, name).dtype == jnp.float64, name
+
+
+def test_a_float64_run_on_a_float32_mask_scans_two_coupled_steps(restore_x64):
+    """Every slab carry built on a float32 mask is float64, and stays the carry
+    it was through two coupled steps.
+
+    The components' ``sea_fraction`` (and the land's area arithmetic) come
+    straight from the grid's mask, so this is where a mask left in its own
+    dtype shows: as float32 leaves in the initial carry that the first step
+    returns as float64, which ``lax.scan`` refuses.
+    """
+    jax.config.update("jax_enable_x64", True)
+    grid = SlabGrid(**_grid_arrays("float32"))
+    coupler = Coupler(
+        {
+            "ocn": SlabOceanModel(grid),
+            "ice": SlabSeaiceModel(grid),
+            "lnd": BucketLandModel(grid),
+        },
+        {},
+        coupling_timestep=jdt.to_timedelta(1, "day"),
+        start_date=jdt.to_datetime("2001-01-01"),
+    )
+    carry = coupler.initialize()
+    dtypes = {
+        str(jnp.asarray(leaf).dtype)
+        for leaf in jax.tree_util.tree_leaves(carry.components)
+        if jnp.issubdtype(jnp.asarray(leaf).dtype, jnp.floating)
+    }
+    assert dtypes == {"float64"}
+    final, _ = coupler.generate_trajectory_function(2)(carry)
+    assert tree_signature(final) == tree_signature(carry)

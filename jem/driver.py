@@ -209,6 +209,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -217,6 +218,7 @@ import jax
 import numpy as np
 import xarray as xr
 
+from jem import provenance as _provenance
 from jem.base.component import CoupledCarry, SupportsXarray
 from jem.checkpoint import (
     CARRY_FILENAME,
@@ -662,6 +664,21 @@ def run_chunked(
     output_dir = Path(output_dir)
     checkpoint_dir = _checkpoint_directory(checkpoint_path, output_dir)
 
+    # Open the provenance record here if nothing has (a run built in Python
+    # calls no `start_run`), so that `created` is when the run began and not
+    # when its first chunk was written.
+    _provenance.ensure_started()
+    if initial_condition is not None:
+        # Hash the warm-start checkpoint BEFORE choosing between fresh start
+        # and resume, so a resumed process after preemption records the same
+        # donor digest and produces the same run_hash as its pre-preemption
+        # chunks (matching jax-gcm#1112).
+        _provenance.record_input(
+            str(initial_condition),
+            Path(initial_condition).resolve(),
+            force_hash=True,
+        )
+
     carry, provenance, resumed = _starting_carry(
         coupler, initial_carry, initial_condition, checkpoint_dir
     )
@@ -670,6 +687,12 @@ def run_chunked(
     # a restart or a cold start, and which. It is the first thing the run
     # says, before anything is compiled.
     logger.info("%s", provenance)
+    # Read once, from the carry the run starts from, because that carry is
+    # what the run integrates: it holds the parameters a script passed to
+    # `Coupler.initialize` or put in an `initial_carry`, and on a resume the
+    # checkpoint's, which stay in force whatever the components were rebuilt
+    # with. No step changes them, so every chunk of the run shares the record.
+    carried_params = _carried_params(coupler, carry)
 
     if resumed and accumulate is None and int(carry.step) < total_steps:
         # A resumed run is the one case where the output directory can already
@@ -792,6 +815,7 @@ def run_chunked(
 
         datasets: dict[str, xr.Dataset] | None = None
         if accumulate is None:
+            chunk_t0 = time.perf_counter()
             carry, diagnostics = trajectories[steps](carry)
             # The chunk is labelled once, unreduced, and then reduced only for
             # the copy that is written: `output_averages` and `subsample` are
@@ -801,6 +825,7 @@ def run_chunked(
             # would pass a state that went bad at the end of the chunk. See
             # :mod:`jem.output`.
             datasets = chunk_datasets(coupler, diagnostics, first_step=first_step)
+            chunk_wall = time.perf_counter() - chunk_t0
             # `first_step` and `steps` place the chunk on the run's clock, so
             # the `subsample` stride counts coupled steps of the RUN: the
             # retained cadence is then the same however the run was chunked
@@ -810,10 +835,30 @@ def run_chunked(
                 datasets, output_averages=output_averages, subsample=subsample,
                 first_step=first_step, steps=steps,
             )
+            # Stamp provenance attributes on shallow copies (never mutating
+            # `datasets`, which is handed unreduced to the health gate) and
+            # write a `<file>.provenance.json` sidecar beside every written
+            # `.nc` file, matching jax-gcm's provenance convention. The
+            # parameters are the atmosphere's, which jax-gcm records on its
+            # own dataset under `<term>.<variable>.<field>`, and every other
+            # component's, from the carry under `<component>.<field>`.
+            chunk_params = {
+                **(_provenance.read_params_from_datasets(datasets) or {}),
+                **carried_params,
+            }
+            prov_attrs = _provenance.attrs(
+                chunk_params, chunk_wall_seconds=chunk_wall
+            )
+            stamped = {
+                name: ds.assign_attrs(prov_attrs)
+                for name, ds in reduced.items()
+            }
             # `write_chunk` skips a component whose reduced chunk holds no
             # record, so what it returns -- not `len(reduced)` -- is what was
             # written.
-            chunk_paths = write_chunk(reduced, output_dir, first_step)
+            chunk_paths = write_chunk(stamped, output_dir, first_step)
+            for path in chunk_paths:
+                _provenance.write_sidecar(path, chunk_params)
             paths.extend(chunk_paths)
             written = f"{len(chunk_paths)} file(s) written"
         else:
@@ -1589,6 +1634,34 @@ def _named_leaves(tree: Any) -> list[tuple[str, np.ndarray]]:
     """Return ``(path, host array)`` for every leaf of ``tree``."""
     flat, _ = jax.tree_util.tree_flatten_with_path(tree)
     return [(jax.tree_util.keystr(path), np.asarray(leaf)) for path, leaf in flat]
+
+
+def _carried_params(
+    coupler: "Coupler", carry: CoupledCarry, label: str = ""
+) -> dict[str, Any]:
+    """Return the parameters in ``carry`` as a provenance record, by dotted key.
+
+    Every component whose carry is a dict with a ``"params"`` entry is in it,
+    under ``<component>.<field>``, and a nested
+    :class:`~jem.base.coupler.Coupler`'s components under
+    ``<coupler>/<component>.<field>``. A component that keeps its parameters
+    anywhere else is not: the JCM atmosphere's are in jax-gcm's own record,
+    which the atmosphere's dataset carries, and Veros' are settings of its
+    setup, which only a composed config records.
+    """
+    from jem.base.coupler import Coupler
+
+    record: dict[str, Any] = {}
+    for name, component in coupler.components.items():
+        where = f"{label}{name}"
+        component_carry = carry.components[name]
+        if isinstance(component, Coupler):
+            record.update(_carried_params(component, component_carry, f"{where}/"))
+        elif isinstance(component_carry, dict) and "params" in component_carry:
+            record.update(
+                _provenance.describe_params(component_carry["params"], where)
+            )
+    return record
 
 
 def _active_exchangers(coupler: "Coupler") -> dict[str, Any]:

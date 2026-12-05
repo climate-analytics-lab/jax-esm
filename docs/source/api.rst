@@ -26,6 +26,10 @@ re-exported from ``jem``, because a run reaches them through
 ``Coupler.save_carry`` and ``generate_trajectory_function(accumulate=...)``.
 ``jem.adjoint`` is the gradient of a run too long to differentiate in one
 piece (see :doc:`design/differentiating_long_runs`).
+``jem.provenance`` is the record of what produced a run's output files -- code
+versions, inputs, the composed config and a ``run_hash`` -- which
+``run_chunked`` stamps on every chunk and writes beside it as a
+``.provenance.json`` sidecar (see :doc:`design/running`).
 
 .. autosummary::
    :toctree: generated
@@ -33,6 +37,7 @@ piece (see :doc:`design/differentiating_long_runs`).
 
    jem.driver
    jem.output
+   jem.provenance
    jem.checkpoint
    jem.accumulate
    jem.adjoint

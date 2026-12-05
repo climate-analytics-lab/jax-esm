@@ -34,6 +34,7 @@ from dinosaur import spherical_harmonic
 from veros import VerosSetup, veros_routine
 from veros.core.operators import at, update
 
+from jem import provenance
 from jem.components.slab.grid import to_degrees
 from jem.components.veros.setups._grid import axis_spacing_and_origin, read_scrip_axes
 from jem.components.veros.setups._layers import LAYER_THICKNESSES
@@ -176,6 +177,8 @@ def double_drake_setup(
             "(lon, lat); the ocean is exchanged index-to-index with the "
             "atmosphere, so the two must be the same grid."
         )
+    # The mask is the ocean's geometry; `read_scrip_axes` records the grid.
+    provenance.record_input(str(land_sea_mask_file))
 
     ddz = npx.array(layer_thicknesses)
     nz = len(ddz)
