@@ -49,7 +49,12 @@ DISPLACED_POLE_WEIGHTS = str(
 ROTATED_SCRIP = str(_DATA / "RotatedGaussianLatLon.SCRIP.nc")
 
 
-def _two_slabs(ocean_parameters: SlabOceanParameters | None = None) -> Coupler:
+def _two_slabs(
+    ocean_parameters: SlabOceanParameters | None = None,
+    *,
+    coupling_timestep: jdt.Timedelta = jdt.to_timedelta(1, "day"),
+    start_date: str = "2000-01-01",
+) -> Coupler:
     """Build a minimal ocean + seaice coupler with no atmosphere or external data."""
     grid = make_grid()
     components = {
@@ -59,16 +64,14 @@ def _two_slabs(ocean_parameters: SlabOceanParameters | None = None) -> Coupler:
     return Coupler(
         components,
         default_exchangers(components),
-        coupling_timestep=jdt.to_timedelta(1, "day"),
-        start_date=jdt.to_datetime("2000-01-01"),
+        coupling_timestep=coupling_timestep,
+        start_date=jdt.to_datetime(start_date),
     )
 
 
 def _unstarted(monkeypatch) -> None:
     """Put the module in the state of a process in which nothing called ``start_run``."""
-    monkeypatch.setattr(
-        provenance, "_state", {"base": None, "inputs": {}, "facts": {}}
-    )
+    monkeypatch.setattr(provenance, "_state", provenance._empty_state())
 
 
 @pytest.fixture
@@ -783,6 +786,115 @@ def test_the_atmospheres_parameters_and_the_carried_ones_share_the_record(
     sidecar, _ = _first_ocean_record(tmp_path)
     assert sidecar["params"]["speedy_convection.params.psmin"] == 0.8
     assert "ocn.relaxation_time" in sidecar["params"]
+
+
+# --- the coupled model a run integrates is in its record --------------------
+
+
+def test_the_coupler_record_holds_its_clock_its_workflow_and_its_components():
+    coupler = _two_slabs(coupling_timestep=jdt.to_timedelta(6, "hour"))
+    record = driver._coupler_record(coupler)
+    assert record["start_date"] == "2000-01-01T00:00:00"
+    assert record["coupling_timestep_seconds"] == 6 * 3600.0
+    assert record["workflow"] == list(coupler.workflow)
+    assert set(record["components"]) == {"ocn", "seaice"}
+    assert record["components"]["ocn"].endswith(".SlabOceanModel")
+    json.dumps(record)  # it goes in a sidecar and a netCDF attribute
+
+
+def test_a_repeated_workflow_element_is_recorded_once_per_run():
+    """How often a component runs sets its own timestep, so the repeats are kept."""
+    grid = make_grid()
+    components = {"ocn": SlabOceanModel(grid), "seaice": SlabSeaiceModel(grid)}
+    exchangers = default_exchangers(components)
+    workflow = [*exchangers, "ocn", "ocn", "seaice"]
+    coupler = Coupler(
+        components,
+        exchangers,
+        coupling_timestep=jdt.to_timedelta(1, "day"),
+        start_date=jdt.to_datetime("2000-01-01"),
+        workflow=workflow,
+    )
+    assert driver._coupler_record(coupler)["workflow"] == workflow
+
+
+def test_a_nested_coupler_is_recorded_with_its_own_timestep():
+    inner = _two_slabs(coupling_timestep=jdt.to_timedelta(6, "hour"))
+    outer = Coupler(
+        {"slabs": inner},
+        {},
+        coupling_timestep=jdt.to_timedelta(1, "day"),
+        start_date=jdt.to_datetime("2000-01-01"),
+    )
+    record = driver._coupler_record(outer)
+    assert record["coupling_timestep_seconds"] == 86400.0
+    assert record["components"]["slabs"] == driver._coupler_record(inner)
+    assert record["components"]["slabs"]["coupling_timestep_seconds"] == 6 * 3600.0
+
+
+@pytest.mark.parametrize(
+    ("changed", "key", "value"),
+    [
+        (
+            {"coupling_timestep": jdt.to_timedelta(12, "hour")},
+            "coupling_timestep_seconds",
+            12 * 3600.0,
+        ),
+        ({"start_date": "2000-07-01"}, "start_date", "2000-07-01T00:00:00"),
+    ],
+)
+def test_changing_the_couplers_clock_in_python_changes_the_run_hash(
+    tmp_path, monkeypatch, changed, key, value
+):
+    """Two runs built in Python that differ only in the coupler's clock are two
+    experiments: the clock is in every sidecar and every file's attributes,
+    and the run hashes differ.
+    """
+    sidecars, stamped = {}, {}
+    for name, clock in (("default", {}), ("changed", changed)):
+        _unstarted(monkeypatch)  # each experiment is its own fresh process
+        provenance.start_run()
+        run_chunked(
+            _two_slabs(**clock),
+            total_time="1 day",
+            chunk="1 day",
+            output_dir=tmp_path / name,
+            checkpoint_path=None,
+        )
+        sidecars[name], stamped[name] = _first_ocean_record(tmp_path / name)
+        assert stamped[name]["jem_prov_run_hash"] == sidecars[name]["run_hash"]
+        assert json.loads(stamped[name]["jem_prov_coupler"]) == sidecars[name]["coupler"]
+        seaice = json.loads(
+            (tmp_path / name / "seaice-00000000.nc.provenance.json").read_text()
+        )
+        assert seaice["coupler"] == sidecars[name]["coupler"]
+
+    assert sidecars["changed"]["coupler"][key] == value
+    assert sidecars["default"]["coupler"][key] != value
+    assert sidecars["default"]["params"] == sidecars["changed"]["params"]
+    assert sidecars["default"]["run_hash"] != sidecars["changed"]["run_hash"]
+
+
+def test_a_second_run_in_one_process_records_its_own_coupler(tmp_path, fresh_record):
+    """The record describes one model: the later run's replaces the earlier one's."""
+    for name, hours in (("first", 24), ("second", 12)):
+        run_chunked(
+            _two_slabs(coupling_timestep=jdt.to_timedelta(hours, "hour")),
+            total_time="1 day",
+            chunk="1 day",
+            output_dir=tmp_path / name,
+            checkpoint_path=None,
+        )
+    second, _ = _first_ocean_record(tmp_path / "second")
+    assert second["coupler"]["coupling_timestep_seconds"] == 12 * 3600.0
+
+
+def test_start_run_forgets_the_coupler_of_the_run_before(fresh_record):
+    provenance.record_coupler({"start_date": "2000-01-01T00:00:00"})
+    assert "coupler" in provenance.collect()
+    provenance.start_run()
+    assert "coupler" not in provenance.collect()
+    assert "jem_prov_coupler" not in provenance.attrs()
 
 
 # --- a run's own output does not change the code it is recorded as ----------

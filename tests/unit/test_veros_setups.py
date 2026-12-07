@@ -771,7 +771,7 @@ def recorded_inputs(monkeypatch):
     """Return the inputs recorded from here on, in a record of the test's own."""
     from jem import provenance
 
-    monkeypatch.setattr(provenance, "_state", {"base": None, "inputs": {}, "facts": {}})
+    monkeypatch.setattr(provenance, "_state", provenance._empty_state())
     provenance.start_run()
     return lambda: set(provenance.collect()["inputs"])
 

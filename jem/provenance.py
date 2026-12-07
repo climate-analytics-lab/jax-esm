@@ -3,8 +3,9 @@
 Records what actually produced a coupled output file — code versions (git SHA,
 branch and dirty state of every editable install *actually imported*, including
 ``jem``, ``jcm`` and ``veros``), precision and hardware, the resolved input
-files and warm-start checkpoints, run-shaping facts, every component's
-effective parameter values, and a single ``run_hash`` — and writes it both as
+files and warm-start checkpoints, run-shaping facts, the coupled model's
+clock and workflow, every component's effective parameter values, and a single
+``run_hash`` — and writes it both as
 netCDF global attributes and as a ``<output>.provenance.json`` sidecar carrying
 the fully composed config.
 
@@ -37,10 +38,17 @@ A run built in Python has no composed config to say what its parameters were,
 so the carry is the only place two such runs that differ in a parameter can be
 told apart.
 
+The coupled model is recorded the same way, from the object the run
+integrates (:func:`record_coupler`, which :func:`jem.driver.run_chunked`
+calls): its start date, its coupling timestep, the order its workflow runs
+and the class of each component. A composed config says all of that for a run
+made from one, and nothing else does for a run built in Python.
+
 Lifecycle: :func:`start_run` at run start (captures the composed config and
 resets the registries), :func:`record_input` / :func:`record_fact` during
-model build and warm-start setup, :func:`summary` for the one-line run log,
-and :func:`attrs` / :func:`write_sidecar` at chunk-write time.
+model build and warm-start setup, :func:`record_coupler` when the run begins,
+:func:`summary` for the one-line run log, and :func:`attrs` /
+:func:`write_sidecar` at chunk-write time.
 
 :func:`start_run` is the only thing that empties the registries. A run driven
 from Python that never calls it still gets a complete record: the record opens
@@ -114,7 +122,12 @@ _PARAM_ARRAY_MAX_ELEMENTS = 64
 #: The ``at 0x...`` of a default ``repr``, which differs between two runs.
 _OBJECT_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
-_state: dict[str, Any] = {"base": None, "inputs": {}, "facts": {}}
+def _empty_state() -> dict[str, Any]:
+    """Return the registries of a process in which nothing has been recorded."""
+    return {"base": None, "inputs": {}, "facts": {}, "coupler": None}
+
+
+_state: dict[str, Any] = _empty_state()
 
 
 def _git(path: str, *args: str) -> str | None:
@@ -348,6 +361,7 @@ def start_run(cfg: Any = None) -> None:
     _state["base"] = _new_base(cfg)
     _state["inputs"] = {}
     _state["facts"] = {}
+    _state["coupler"] = None
     jcm_prov = sys.modules.get("jcm.provenance")
     if jcm_prov is not None:
         jcm_prov.start_run(cfg)
@@ -400,6 +414,30 @@ def record_fact(key: str, value: Any) -> None:
     _state["facts"][key] = value
 
 
+def record_coupler(description: Mapping[str, Any]) -> None:
+    """Record the coupled model the run integrates.
+
+    ``description`` is what the :class:`~jem.base.coupler.Coupler` itself
+    decides about a run: its ``start_date``, its coupling timestep, its
+    workflow and what its components are. It goes in the record under
+    ``coupler`` and into the ``run_hash``, because two runs that differ in any
+    of them are two experiments -- a slab ocean's update depends on the
+    timestep and its forcing on the date -- and for a run built in Python no
+    composed config says so. It is the description of one model, so a second
+    call replaces the first: a process that makes a second run records the
+    second run's model.
+
+    Parameters
+    ----------
+    description : Mapping
+        A JSON-serialisable description; :func:`jem.driver.run_chunked`
+        passes the one it reads from its coupler.
+
+    """
+    ensure_started()
+    _state["coupler"] = dict(description)
+
+
 def _merge_inputs(
     base: Mapping[str, dict[str, Any]],
     overlay: Mapping[str, dict[str, Any]],
@@ -446,6 +484,8 @@ def collect(params: dict[str, Any] | None = None) -> dict[str, Any]:
 
     if params:
         prov["params"] = params
+    if _state["coupler"] is not None:
+        prov["coupler"] = _state["coupler"]
 
     hash_material: dict[str, Any] = {
         # A dirty tree is a different code state than its HEAD: fold the
@@ -464,6 +504,8 @@ def collect(params: dict[str, Any] | None = None) -> dict[str, Any]:
     }
     if "data_mirror_revision" in prov["facts"]:
         hash_material["data_mirror_revision"] = prov["facts"]["data_mirror_revision"]
+    if "coupler" in prov:
+        hash_material["coupler"] = prov["coupler"]
     prov["run_hash"] = hashlib.sha256(
         json.dumps(hash_material, sort_keys=True, default=str).encode()
     ).hexdigest()[:12]
@@ -642,6 +684,8 @@ def attrs(
         out["jem_prov_chunk_wall_seconds"] = rounded
     for key, value in prov["facts"].items():
         out[f"jem_prov_{key}"] = str(value)
+    if "coupler" in prov:
+        out["jem_prov_coupler"] = json.dumps(prov["coupler"], sort_keys=True)
     if params:
         # The parameter record goes in the sidecar, like the composed config
         # below (with a full atmosphere it is as large); the hash makes "same

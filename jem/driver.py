@@ -668,6 +668,12 @@ def run_chunked(
     # calls no `start_run`), so that `created` is when the run began and not
     # when its first chunk was written.
     _provenance.ensure_started()
+    # The coupler's clock and workflow are the run's, and for a run built in
+    # Python the coupler is the only thing that states them. They are read
+    # from the object and not from the carry because a carry on any other
+    # clock is refused below (`require_consistent_clock`) or put on this one
+    # (`restart_clock`), so the coupler's clock is the one the run keeps.
+    _provenance.record_coupler(_coupler_record(coupler))
     if initial_condition is not None:
         # Hash the warm-start checkpoint BEFORE choosing between fresh start
         # and resume, so a resumed process after preemption records the same
@@ -1634,6 +1640,34 @@ def _named_leaves(tree: Any) -> list[tuple[str, np.ndarray]]:
     """Return ``(path, host array)`` for every leaf of ``tree``."""
     flat, _ = jax.tree_util.tree_flatten_with_path(tree)
     return [(jax.tree_util.keystr(path), np.asarray(leaf)) for path, leaf in flat]
+
+
+def _coupler_record(coupler: "Coupler") -> dict[str, Any]:
+    """Return what ``coupler`` itself decides about a run, as a provenance record.
+
+    That is its clock (``start_date`` as an ISO datetime and
+    ``coupling_timestep_seconds``), the flat ``workflow`` a coupled step runs,
+    in order and with repeats, and its ``components`` by name: the qualified
+    class of each, or this same record for a nested
+    :class:`~jem.base.coupler.Coupler`, whose timestep is its own. A workflow
+    names its exchangers and cannot say more: an exchanger is a function, and
+    what it does is its code.
+    """
+    from jem.base.coupler import Coupler
+
+    components: dict[str, Any] = {}
+    for name, component in coupler.components.items():
+        if isinstance(component, Coupler):
+            components[name] = _coupler_record(component)
+        else:
+            kind = type(component)
+            components[name] = f"{kind.__module__}.{kind.__qualname__}"
+    return {
+        "start_date": coupler.start_date.to_pydatetime().isoformat(),
+        "coupling_timestep_seconds": coupler.dt_seconds,
+        "workflow": list(coupler.workflow),
+        "components": components,
+    }
 
 
 def _carried_params(
