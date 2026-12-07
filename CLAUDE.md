@@ -168,6 +168,8 @@ jem/                             # Main package
 ├── main.py                      # `python -m jem.main` (and the `jem` script): the Hydra entry point
 ├── output.py                    # postprocess / write_chunk: a chunk's files
 ├── plot.py                      # the notebooks' shared plotting helpers (optional `plot` extra)
+├── provenance.py                # what produced an output file: the jem_prov_* attributes and
+│                                #   the .provenance.json sidecars, on jax-gcm's schema
 ├── regrid.py                    # ESMFRegridders: the named maps a mixed-grid run uses
 ├── runners.py                   # composed config -> built objects -> run_chunked
 ├── config/                      # the Hydra config groups (wiring only, no defaults)

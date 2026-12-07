@@ -73,7 +73,7 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from jem import constants
+from jem import constants, provenance
 from jem.base.component import Carry, CouplingTime
 from jem.exchangers import (
     VEROS_SLAB_SEAICE_EXCHANGES,
@@ -228,6 +228,9 @@ def read_rotation_angles(scrip_grid_file: str) -> tuple[jax.Array, jax.Array]:
     sin_angle = jnp.asarray(
         grid["grid_sin_angle"].to_numpy().reshape((n_lon, n_lat), order="F")
     )
+    # The angles rotate the wind stress the ocean is driven with, so the file
+    # is an input of the run (see `jem.provenance`).
+    provenance.record_input(str(scrip_grid_file))
     return cos_angle, sin_angle
 
 

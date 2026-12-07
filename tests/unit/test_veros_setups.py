@@ -764,3 +764,49 @@ def test_double_drake_output_merges_exactly_with_the_atmospheres():
     np.testing.assert_array_equal(merged["lat"].values, atmosphere["lat"].values)
     assert merged["sea_surface_temperature"].dims == ("time", "lon", "lat")
     assert merged["surface_pressure"].dims == ("time", "lon", "lat")
+
+
+@pytest.fixture
+def recorded_inputs(monkeypatch):
+    """Return the inputs recorded from here on, in a record of the test's own."""
+    from jem import provenance
+
+    monkeypatch.setattr(provenance, "_state", provenance._empty_state())
+    provenance.start_run()
+    return lambda: set(provenance.collect()["inputs"])
+
+
+def test_earth_setup_records_every_file_it_is_built_from(recorded_inputs):
+    """Grid, mask, bathymetry and initial state are each an input of the run.
+
+    They are recorded when the setup is built, by the code that reads them,
+    so a Veros ocean assembled in Python is in the provenance record exactly
+    as one a configuration names.
+    """
+    from jem.components.veros.setups.earth import earth_setup
+
+    earth_setup(
+        scrip_grid_file=ROTATED_SCRIP_FILE, landsea_mask_file=ROTATED_LANDSEA_MASK_FILE
+    )
+    assert recorded_inputs() == {ROTATED_SCRIP_FILE, ROTATED_LANDSEA_MASK_FILE}
+
+    earth_setup(
+        scrip_grid_file=ROTATED_SCRIP_FILE,
+        landsea_mask_file=ROTATED_LANDSEA_MASK_FILE,
+        bathymetry_file=PACKAGED_BATHYMETRY,
+        initial_state_file=PACKAGED_INITIAL_STATE,
+    )
+    assert recorded_inputs() == {
+        ROTATED_SCRIP_FILE, ROTATED_LANDSEA_MASK_FILE,
+        PACKAGED_BATHYMETRY, PACKAGED_INITIAL_STATE,
+    }
+
+
+def test_double_drake_setup_records_its_grid_and_its_mask(recorded_inputs):
+    from jem.components.veros.setups.double_drake import double_drake_setup
+
+    double_drake_setup(
+        atmosphere_grid_file=ATMOSPHERE_SCRIP_FILE,
+        land_sea_mask_file=DOUBLE_DRAKE_MASK_FILE,
+    )
+    assert recorded_inputs() == {ATMOSPHERE_SCRIP_FILE, DOUBLE_DRAKE_MASK_FILE}

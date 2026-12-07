@@ -25,6 +25,7 @@ import xarray as xr
 
 from jcm.date import fraction_of_year_elapsed
 
+from jem import provenance
 from jem.base.component import (
     Carry,
     CouplingTime,
@@ -49,7 +50,7 @@ from jem.components.coordinates import (
     geolocated_variable_attrs,
     separable_coordinates,
 )
-from jem.components.slab.grid import SlabGrid, to_degrees
+from jem.components.slab.grid import SlabGrid, in_working_precision, to_degrees
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +244,12 @@ def _read_field_on_grid(path, var: str, grid: SlabGrid) -> tuple[xr.DataArray, s
         var,
     )
 
+    # Recorded here, the one place every slab boundary field is read, so that
+    # a component built in Python registers its files exactly as one built
+    # from a config does, and only once the file has passed the checks above:
+    # a file the loader refused is not an input of the run.
+    provenance.record_input(str(path))
+
     order = (longitude_name, latitude_name) + ((time_name,) if time_name else ())
     return field.transpose(*order), time_name
 
@@ -297,7 +304,7 @@ def load_monthly_climatology(path, var: str, grid: SlabGrid) -> jnp.ndarray:
 
     if time_name is None:
         values = field.values
-        return _in_working_precision(
+        return in_working_precision(
             np.broadcast_to(values[..., None], values.shape + (_MONTHS_PER_YEAR,))
         )
 
@@ -308,7 +315,7 @@ def load_monthly_climatology(path, var: str, grid: SlabGrid) -> jnp.ndarray:
             f"{n_records:d} \"{time_name:s}\" records; exactly "
             f"{_MONTHS_PER_YEAR:d} monthly records are required."
         )
-    return _in_working_precision(field.values)
+    return in_working_precision(field.values)
 
 
 def load_static_field(path, var: str, grid: SlabGrid) -> jnp.ndarray:
@@ -349,19 +356,7 @@ def load_static_field(path, var: str, grid: SlabGrid) -> jnp.ndarray:
             f"\"{time_name:s}\" dimension, but it must be constant in time; "
             "write it with longitude and latitude dimensions only."
         )
-    return _in_working_precision(field.values)
-
-
-def _in_working_precision(values) -> jnp.ndarray:
-    """Return ``values`` as an array of the process's working float precision.
-
-    ``dtype=float`` is the working precision of the process, not the file's:
-    a component seeds its state from these arrays, and its step computes in the
-    working precision, so a float32 file read at its own dtype under
-    ``jax_enable_x64`` gives a float32 initial state that the first step
-    returns as float64, which ``lax.scan`` rejects.
-    """
-    return jnp.asarray(values, dtype=float)
+    return in_working_precision(field.values)
 
 
 class SlabModelBase(ABC):

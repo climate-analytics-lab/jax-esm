@@ -12,6 +12,8 @@ CLAUDE.md
 .idea/
 env/
 *.nc
+# The provenance sidecar `run_chunked` writes beside every output file.
+*.nc.provenance.json
 !jem/data/*.nc
 # The 0.25-degree bathymetry intermediate the packaged bathymetry is rebuilt from.
 !tests/unit/data/*.nc

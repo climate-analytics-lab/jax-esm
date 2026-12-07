@@ -23,6 +23,8 @@ NumPy, in degrees, so it can be used (and tested) before Veros is set up.
 import numpy as np
 import xarray as xr
 
+from jem import provenance
+
 
 def spacing_from_centers(centers: np.ndarray) -> np.ndarray:
     """Per-cell spacing whose Veros reconstruction hits ``centers``.
@@ -146,4 +148,5 @@ def read_scrip_axes(scrip_grid_file: str) -> tuple[np.ndarray, np.ndarray]:
             f"{scrip_grid_file!r}'s cell centres are not a separable lon/lat "
             "grid, so it has no single longitude and latitude axis."
         )
+    provenance.record_input(str(scrip_grid_file))
     return lon[0].copy(), lat[:, 0].copy()

@@ -35,6 +35,9 @@ import numpy as np
 import xarray as xr
 from veros import VerosSetup, veros_routine
 
+from jem import provenance
+
+
 def stretched_layer_centres(
     top: float = 5.0,
     spacing: float = 10.0,
@@ -245,6 +248,8 @@ def global_latlon_setup(
         bathymetry = -ds["bathymetry"].to_numpy().T.astype(float)  # m, positive down
         longitude = ds["xt"].to_numpy().astype(float)
         latitude = ds["yt"].to_numpy().astype(float)
+    # Grid, bathymetry and initial state all come from this one file.
+    provenance.record_input(str(climatology))
 
     nx, ny = longitude.size, latitude.size
     # Veros' grid is uniform in each direction (`dxt`/`dyt` here are single

@@ -338,6 +338,95 @@ chunk *index* would collide across two runs chunked differently.
 `write_chunk` warns when it overwrites an existing file (normally a rerun
 into the same directory, or a resume that repeats a chunk).
 
+**Provenance.** Matching jax-gcm's convention, `run_chunked` stamps
+flat `jem_prov_*` global attributes (plus `jcm_prov_chunk_wall_seconds`
+for downstream throughput readers) onto every chunk dataset it writes and
+writes a `<component>-<first step:08d>.nc.provenance.json` sidecar beside
+each `.nc` file. The sidecar carries the full composed Hydra config (when
+run through `jem.runners.run`), git SHAs and dirty-tree fingerprints for
+`jem`, `jcm`, `veros` and any other imported editable libraries (`jem`'s
+tree is dirty when a *tracked* file differs from `HEAD`: an untracked file
+is not code state, which is what lets a run write its output inside the
+checkout without changing its own `run_hash`), the JAX
+precision and device environment, resolved input files (with forced
+content SHA-256 digests for warm-start initial conditions — both
+`atmosphere.init.file` and `coupled_run.initial_condition`), run-shaping
+facts merged from `jcm.provenance`, the coupled model's clock and workflow,
+every component's effective parameter values, and a single `run_hash`. Set
+`JEM_HASH_INPUTS=1` (or
+`JCM_HASH_INPUTS=1`) to content-hash every recorded input file.
+
+The parameters in the record are the ones the run integrates. The
+atmosphere's are jax-gcm's own record, keyed `<term>.<variable>.<field>`.
+Every other component's are read from the carry the run starts from
+(`carry["params"]`) and keyed `<component>.<field>` — `ocn.relaxation_time`,
+or `<coupler>/<component>.<field>` inside a nested coupler — with static
+fields such as `forcing_method` included. Reading the carry, not the
+component, is what makes the record right for parameters chosen after
+construction (`Coupler.initialize({"ocn": params})`, an `initial_carry`) and
+for a resumed run, which integrates its checkpoint's parameters whatever the
+components were rebuilt with. A scalar is recorded as its value in the run's
+precision, an array of up to 64 elements as its values with its shape and
+dtype, and a larger one as its shape, dtype and SHA-256. The whole record is
+in the sidecar and in the `run_hash`; the netCDF attributes carry its digest,
+`jem_prov_params_sha`.
+
+The coupled model is read from the `Coupler` the run integrates, for the
+same reason. The record's `coupler` entry holds its `start_date`, its
+`coupling_timestep_seconds`, the `workflow` a coupled step runs (in order,
+a repeated element once per run) and its `components` by name: the class of
+each, or the same entry again for a nested coupler, whose timestep is its
+own. It is in the sidecar, in the `run_hash`, and in the netCDF attributes
+as the JSON string `jem_prov_coupler`. `run_chunked` refuses a carry that is
+not on its coupler's clock, or resets it (`initial_condition`), so the
+coupler's clock is the one the run keeps, on a resume too.
+
+An input file is recorded by the code that reads it, when the model is
+built, and not by the runner that passed its path along. A slab component's
+climatologies and static fields (`load_monthly_climatology`,
+`load_static_field`), a SCRIP grid (`SlabGrid.from_scrip`) and the land
+fraction laid over it, a regridding weight file (`ESMFRegridder`), the wind
+stress rotation angles (`read_rotation_angles`) and the grid, mask,
+bathymetry, initial state and climatology a Veros setup is built from are
+all in the record, whether a configuration named them or a script built the
+components in Python. Without `JEM_HASH_INPUTS=1` an input is identified by
+its size and modification time, which is what goes into the `run_hash`. A
+file is recorded once it has been read and accepted: one that was only
+searched for a variable, or that a loader refused, is not an input.
+jax-gcm records the atmosphere's own files the same way.
+
+`jem.provenance.start_run(cfg)` is what begins a record and the only call
+that empties one; `jem.runners.run` makes it before it builds the model. A
+run built in Python needs no such call: `run_chunked` opens the record itself
+(`jem.provenance.ensure_started`) and keeps everything recorded before it,
+so a warm start named with `initial_condition` is in the sidecars and in the
+`run_hash` either way. Such a record has no composed config. The record is
+per process, so a script that makes several runs calls
+`jem.provenance.start_run()` before it builds each model, or a later run's
+record carries the earlier run's inputs and creation time.
+
+Without a composed config, the record of a run built in Python holds its
+code, its input files, its coupler's clock, workflow and component classes,
+and the parameters in its carry, and nothing else the script chose. A grid
+built from coordinates, the settings of a Veros setup, any other constructor
+argument that is neither a carried parameter nor a file, what an exchanger
+written in the script does, and the arguments of `run_chunked` itself (the
+run length, the chunk, how the output is reduced) are not recorded, so two
+such runs that differ only in one of those share a `run_hash`. A script that
+wants its choices on record passes them as a config,
+`jem.provenance.start_run(OmegaConf.create({...}))`, before it builds the
+model; that config is stored in the sidecars and is part of the `run_hash`.
+A named configuration run through `jem.main` records all of them in its
+composed config.
+
+One gap remains for a run built in Python with a JCM atmosphere:
+`jcm.provenance.collect()` still empties jax-gcm's own registries the first
+time it is called without a `start_run()`, so what the atmosphere recorded
+while it was built (the `dated_input_persistence` fact, for one) is missing
+from the sidecars. Calling `jem.provenance.start_run()` before building the
+model avoids it, since that starts jax-gcm's record too
+([jax-gcm#1236](https://github.com/climate-analytics-lab/jax-gcm/issues/1236)).
+
 `subsample=n` keeps every *n*-th coupling step of the **run**, counting from
 its start rather than from the chunk in hand, so an uninterrupted run, the
 same run in different-length chunks, and a run resumed from a checkpoint

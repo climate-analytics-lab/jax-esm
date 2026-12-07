@@ -392,7 +392,11 @@ precision: `jem.configurations.load("veros-earth")` and `ocean=veros` set
 `jax_enable_x64` before the atmosphere is built and leave it set, and a model
 assembled by hand, as below, has to call
 `jax.config.update("jax_enable_x64", True)` before constructing its
-atmosphere. So this block is not executed here; its signatures are those of
+atmosphere. The same holds for everything built after it: a `SlabGrid` puts
+its land fraction, coordinates and cell solid angles in the precision the
+process has when the grid is constructed, whatever dtype the terrain or the
+file they came from holds, as a slab component does the climatologies it
+reads. So this block is not executed here; its signatures are those of
 `jem.components.VerosComponent.from_setup`, `jem.fluxes.VerosExchange` and
 `double_drake_setup`:
 
