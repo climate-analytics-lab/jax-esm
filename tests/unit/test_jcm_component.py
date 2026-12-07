@@ -1499,3 +1499,29 @@ def test_earth_slab_runs_from_the_command_line(tmp_path):
     wet = land_fraction[0] < 1.0
     np.testing.assert_allclose(
         applied[1:][:, wet], -sea[:-1][:, wet], rtol=1e-5, atol=1e-3)
+
+
+def test_sea_fraction_is_in_the_working_precision():
+    """A float32 land mask gives a float64 sea fraction in a float64 run.
+
+    jax-gcm's terrain holds the mask in whatever dtype its file decoded to,
+    and the sea fraction is a leaf of the atmosphere's carry: left in the
+    mask's dtype it is the one single-precision leaf of a double-precision
+    atmosphere, which is what a Veros configuration (x64) on a recent xarray
+    built. Only the property is exercised, on a stand-in for the component, so
+    that no model is built in double precision here.
+    """
+    stand_in = SimpleNamespace(
+        model=SimpleNamespace(
+            terrain=SimpleNamespace(fmask=np.full((4, 2), 0.25, dtype=np.float32))
+        ),
+        nodal_shape=(4, 2),
+    )
+    before = jax.config.read("jax_enable_x64")
+    jax.config.update("jax_enable_x64", True)
+    try:
+        sea_fraction = JCMComponent.sea_fraction.fget(stand_in)
+    finally:
+        jax.config.update("jax_enable_x64", before)
+    assert sea_fraction.dtype == jnp.float64
+    np.testing.assert_array_equal(sea_fraction, np.full((4, 2), 0.75))
