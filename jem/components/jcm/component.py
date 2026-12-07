@@ -79,6 +79,7 @@ from jem.base.component import (
     role_attrs,
 )
 from jem.components.jcm import exchange_fields
+from jem.components.slab.grid import in_working_precision
 
 logger = logging.getLogger(__name__)
 
@@ -513,8 +514,16 @@ class JCMComponent:
 
     @property
     def sea_fraction(self) -> jnp.ndarray:
-        """The sea part of each cell, ``1 - terrain.fmask``, on ``nodal_shape``."""
-        fmask = jnp.asarray(self.model.terrain.fmask)
+        """The sea part of each cell, ``1 - terrain.fmask``, on ``nodal_shape``.
+
+        In the working precision of the process, whatever dtype the terrain
+        holds its mask in. That dtype is jax-gcm's and the terrain file's (and
+        what a file decodes to changes between xarray versions), while this
+        field is a leaf of the carry and a factor in the sea tile's fluxes: a
+        float32 mask kept as it is under ``jax_enable_x64`` would be the one
+        single-precision leaf of a double-precision atmosphere.
+        """
+        fmask = in_working_precision(self.model.terrain.fmask)
         return 1.0 - fmask.reshape(self.nodal_shape)
 
     @property

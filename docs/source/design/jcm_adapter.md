@@ -29,13 +29,15 @@ so the pin and the workflow cannot drift apart. A non-blocking
 `canary-jcm-dev` job separately tracks jax-gcm's `dev` branch, so drift stays
 visible without blocking a pull request.
 
-The pin is a `dev` commit rather than a release -- the newest release,
-3.0.0, predates what the adapter needs, which is why `pyproject.toml`'s `jcm`
-floor is the 3.1.0 the pinned revision reports -- chosen and bumped by the
-policy in `contract.py`'s own module docstring: pin to a commit on `dev` (a
-merge commit there is fine) that this repository's required CI jobs run and
-pass at, never to a sha that is not on `dev` and never to whatever `dev`
-happens to be at bump time without running the gates at it. The current pin is needed for SPEEDY's land and
+The pin is jax-gcm's 3.1.0 release, and `pyproject.toml`'s `jcm` requirement
+is the range around it: at least 3.1.0, since 3.0.0 predates what the adapter
+needs, and below 4.0, the next major version, which is where jax-gcm makes its
+breaking changes. It is chosen and bumped by the policy in `contract.py`'s own
+module docstring: a jax-gcm release whenever one has what JAX-ESM needs, and
+always for a JAX-ESM release; between releases a commit on `dev` (a merge
+commit there is fine) that this repository's required CI jobs run and pass
+at, never a sha that is not on `dev` and never whatever `dev` happens to be at
+bump time without running the gates at it. The current pin is needed for SPEEDY's land and
 sea flux tiles and a coupled sea ice's forcing on `SurfaceExchange`
 (jax-gcm#1213, with SPEEDY's own slab land, jax-gcm#1199, and
 `ForcingData.sea_ice_temperature`, jax-gcm#1205), on top of the

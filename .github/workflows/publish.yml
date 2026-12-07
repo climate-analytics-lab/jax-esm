@@ -1,0 +1,105 @@
+name: Publish
+
+# Builds the distributions and, for a published GitHub release, uploads them to
+# PyPI. The build half also runs on every pull request to `main`, so that the
+# first time a wheel is built, installed from PyPI's dependencies and imported
+# is never the release itself: a PyPI version cannot be replaced once it
+# exists. The steps of a release are in docs/source/developers.rst ("Cutting a
+# release").
+on:
+  release:
+    types: [published]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Check the release tag is the package version
+      # The version is written once, in jem/__init__.py, and the tag is typed
+      # by hand in the release form. Refused here, before anything is built,
+      # because a wheel uploaded under the wrong name cannot be taken back.
+      if: github.event_name == 'release'
+      run: |
+        version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' jem/__init__.py)
+        if [ "$GITHUB_REF_NAME" != "$version" ]; then
+          echo "::error::The release tag is '$GITHUB_REF_NAME' but jem.__version__ is '$version'. Tag the release with the version exactly."
+          exit 1
+        fi
+
+    - name: Build the sdist and the wheel
+      run: |
+        python -m pip install --upgrade pip build twine
+        python -m build
+        twine check --strict dist/*
+
+    - name: Install the wheel into a clean environment and run it
+      # Deliberately unlike tests.yml, which installs jax-gcm from a pinned
+      # checkout: this is what a user's `pip install jax-esm` does, with
+      # every dependency, `jcm` included, resolved from PyPI inside the range
+      # pyproject.toml allows. If a new jax-gcm release inside that range
+      # breaks the import, this job fails for a reason that is not in the
+      # pull request, and that is the point: the released JAX-ESM is then
+      # broken for every new install, and the fix (a tighter range, or a pin
+      # bump) is a JAX-ESM change.
+      #
+      # Installed and run from outside the checkout, so that `jem` is the
+      # installed wheel: the build leaves a `jax_esm.egg-info` in the source
+      # tree, and with the checkout on the path pip takes that for an
+      # installed jax-esm and installs the dependencies only.
+      # The run is the first command of the getting-started page: two coupled
+      # days of the aquaplanet, which needs the YAML config groups and the
+      # packaged grids the wheel has to ship, and no file from anywhere else.
+      run: |
+        python -m venv "$RUNNER_TEMP/wheel-env"
+        cd "$RUNNER_TEMP"
+        wheel-env/bin/pip install "$GITHUB_WORKSPACE"/dist/*.whl
+        wheel-env/bin/python -c "import jem, jem.components, jcm; print('jem', jem.__version__, 'on jcm', jcm.__version__)"
+        JAX_PLATFORMS=cpu wheel-env/bin/jem +configuration=aquaplanet-slab coupled_run=short_run coupled_run.output_dir="$RUNNER_TEMP/first-run"
+        ls "$RUNNER_TEMP"/first-run/atm-*.nc
+
+    - name: Upload the distributions
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-dists
+        path: dist/
+
+  pypi-publish:
+    # Only a published release uploads. Trusted publishing: PyPI accepts the
+    # upload because it comes from this workflow file, in this repository, in
+    # the `pypi` environment, so there is no API token to store or rotate. The
+    # PyPI project's publisher settings name exactly those three, and renaming
+    # this file or the environment breaks the upload until they are changed
+    # there too.
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/jax-esm/
+    permissions:
+      id-token: write
+
+    steps:
+    - name: Retrieve the distributions
+      uses: actions/download-artifact@v4
+      with:
+        name: release-dists
+        path: dist/
+
+    - name: Publish to PyPI
+      uses: pypa/gh-action-pypi-publish@release/v1
+      with:
+        packages-dir: dist/

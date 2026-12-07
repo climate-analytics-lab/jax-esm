@@ -29,6 +29,7 @@ from jem.components.jcm.contract import (
     JCM_INTEGRATION_POINTS,
     JCM_SUPPORTED_REV,
     JCM_SUPPORTED_VERSION,
+    JCM_UNSUPPORTED_VERSION,
     IntegrationPoint,
 )
 
@@ -375,14 +376,16 @@ def test_the_readthedocs_build_installs_the_supported_revision():
     )
 
 
-def test_the_jcm_floor_is_the_supported_version():
-    """Check `pip` cannot resolve `jcm` to a release older than the contract's.
+def test_the_jcm_requirement_is_the_supported_range():
+    """Check `pip` can only resolve `jcm` inside the range the contract names.
 
-    The requirement's floor is what `pip install jax-esm` resolves against.
-    One lower than the version jax-gcm reports at the supported revision
-    admits older releases from PyPI, and those install without complaint and
-    then fail on import: jcm 3.0.0 lacks names the adapter imports at module
-    scope.
+    The requirement is what `pip install jax-esm` resolves against. A floor
+    lower than the version jax-gcm reports at the supported revision admits
+    older releases from PyPI, and those install without complaint and then
+    fail on import: jcm 3.0.0 lacks names the adapter imports at module
+    scope. No ceiling admits jax-gcm's next major version the day it is
+    released, which is where jax-gcm removes names, so a released JAX-ESM
+    would break with no change of its own.
     """
     import tomllib
 
@@ -392,23 +395,31 @@ def test_the_jcm_floor_is_the_supported_version():
         for requirement in pyproject["project"]["dependencies"]
         if re.match(r"jcm\b", requirement)
     ]
-    assert requirements == [f"jcm>={JCM_SUPPORTED_VERSION}"], (
-        f"pyproject.toml requires {requirements}, but the supported jax-gcm"
-        f" revision reports {JCM_SUPPORTED_VERSION}: the floor must be that"
-        " version, so that no older jcm release satisfies it."
+    assert requirements == [
+        f"jcm>={JCM_SUPPORTED_VERSION},<{JCM_UNSUPPORTED_VERSION}"
+    ], (
+        f"pyproject.toml requires {requirements}, but the contract supports"
+        f" jax-gcm from {JCM_SUPPORTED_VERSION} up to, not including,"
+        f" {JCM_UNSUPPORTED_VERSION}: the requirement must be that range, so"
+        " that neither an older jcm release nor the next major one"
+        " satisfies it."
+    )
+    next_major = int(JCM_SUPPORTED_VERSION.split(".")[0]) + 1
+    assert JCM_UNSUPPORTED_VERSION == f"{next_major}.0", (
+        f"JCM_UNSUPPORTED_VERSION is {JCM_UNSUPPORTED_VERSION}, but the major"
+        f" version after {JCM_SUPPORTED_VERSION} is {next_major}.0. Bump it"
+        " with the pin."
     )
 
 
-@pytest.mark.parametrize(
-    "doc",
-    ["README.md", "docs/source/getting_started.rst", "docs/source/developers.rst"],
-)
-def test_install_instructions_check_out_the_supported_revision(doc):
-    """Check the documented jax-gcm install checks out the pinned revision.
+def test_the_development_install_checks_out_the_supported_revision():
+    """Check the documented development install checks out the pinned revision.
 
-    A user following the install steps should get the jax-gcm CI tested,
-    not whatever ``dev`` has moved to since.
+    A user's install takes ``jcm`` from PyPI, inside the range above. A
+    developer installs a jax-gcm checkout beside this one, and should get the
+    jax-gcm CI tested, not whatever ``dev`` has moved to since.
     """
+    doc = "docs/source/developers.rst"
     text = (WORKFLOW.parents[2] / doc).read_text()
     assert f"checkout {JCM_SUPPORTED_REV}" in text, (
         f"{doc} does not install jax-gcm at {JCM_SUPPORTED_REV}, the revision"
@@ -462,9 +473,8 @@ def test_installed_jcm_matches_contract():
         f"The imported jcm ({getattr(jcm, '__file__', 'unknown location')})"
         f" reports version {installed}, but JAX-ESM needs jax-gcm"
         f" {JCM_SUPPORTED_VERSION} at revision {JCM_SUPPORTED_REV}. (None"
-        " means this jcm defines no `__version__` at all.) The `jcm` on PyPI"
-        " is 3.0.0 and cannot run JAX-ESM: install jax-gcm from source at the"
-        " pinned revision instead:\n"
+        " means this jcm defines no `__version__` at all.) Install jax-gcm"
+        " from source at the pinned revision:\n"
         "  git clone https://github.com/climate-analytics-lab/jax-gcm\n"
         f"  cd jax-gcm && git checkout {JCM_SUPPORTED_REV} && pip install -e ."
         "\nIf the move to another jax-gcm is deliberate, update"

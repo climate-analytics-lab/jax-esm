@@ -8,16 +8,18 @@ Install JEM
 
 .. code-block:: bash
 
-    # JAX-ESM needs a newer JAX-GCM (jcm) than the 3.0.0 on PyPI: install it
-    # from source FIRST, at the revision JAX-ESM is tested against
-    # (JCM_SUPPORTED_REV)
-    git clone https://github.com/climate-analytics-lab/jax-gcm
-    cd jax-gcm
-    git checkout 9764c56b36cd71b55c644aeb93cb787eb8c4db97
-    pip install -e "."
-    cd ..
+    pip install --pre jax-esm
 
-    # Install JEM
+This installs ``jem``, its ``jem`` command and the JAX-GCM it runs on (``jcm``
+from PyPI). ``--pre`` is needed while 1.0 is a release candidate.
+
+The example notebooks are in the repository, so running them needs a
+checkout, which ``pip`` installs with ``jcm`` from PyPI as well. The Veros
+configurations also need the jittable Veros fork, which is not on PyPI:
+
+.. code-block:: bash
+
+    # Install JEM from a checkout
     git clone https://github.com/climate-analytics-lab/jax-esm
     cd jax-esm
     pip install -e "."
@@ -40,11 +42,13 @@ install them from the JEM checkout: ``cd jax-esm && pip install -e ".[plot]"``.
 Every block above returns to the parent directory it started in, so that
 relative path is correct whether or not the optional Veros step was run.
 
-JAX-ESM is developed and tested against **one** JAX-GCM revision, recorded as
-``JCM_SUPPORTED_REV`` in :mod:`jem.components.jcm.contract` together with every
-JAX-GCM name JAX-ESM calls. Check that revision out if a coupled run fails with
-an ``AttributeError`` inside ``jcm``: ``pytest tests/unit/test_jcm_contract.py``
-reports exactly which name moved.
+JAX-ESM is developed and tested against **one** JAX-GCM release, 3.1.0,
+recorded as ``JCM_SUPPORTED_REV`` in :mod:`jem.components.jcm.contract`
+together with every JAX-GCM name JAX-ESM calls. ``pip`` may resolve ``jcm`` to
+a later 3.x release. If a coupled run then fails with an ``AttributeError``
+inside ``jcm``, install 3.1.0 itself (``pip install jcm==3.1.0``); from a
+checkout, ``pytest tests/unit/test_jcm_contract.py`` reports exactly which
+name moved.
 
 
 Your first coupled run
