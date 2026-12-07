@@ -12,28 +12,29 @@ on:
     # diff, and it is worth exactly as much as its verification.
     branches: [ main, 'claude/**' ]
 
-# The jax-gcm revision every required job builds against. JAX-ESM is developed
-# against a source checkout of jax-gcm rather than a PyPI release, so `dev`
-# would mean the same JAX-ESM commit passes today and fails tomorrow for a
-# reason that is not in this repository. The supported revision is recorded in
+# The jax-gcm revision every required job builds against. It is a sha and
+# never a branch: `dev` would mean the same JAX-ESM commit passes today and
+# fails tomorrow for a reason that is not in this repository, and so would
+# whatever `jcm` PyPI serves inside the range `pyproject.toml` allows, which
+# is why the jobs install this checkout. The supported revision is recorded in
 # `jem/components/jcm/contract.py` as JCM_SUPPORTED_REV, and
 # tests/unit/test_jcm_contract.py asserts that this value equals it -- change
 # one and the test tells you to change the other. The `canary-jcm-dev` job
 # below still tracks `dev`, so drift is visible without blocking a PR.
 #
-# This commit is the dev merge commit of jax-gcm PR 1213, which publishes
-# SPEEDY's land and sea flux tiles on `SurfaceExchange`; it carries jax-gcm
-# PR 1199 (SPEEDY's slab land) and PR 1205 (`ForcingData.sea_ice_temperature`)
-# with it. It also carries jax-gcm PR 946 (ECHAM physics traces under
-# `jax_enable_x64`) and PR 911/914 (the wind vector on `SurfaceExchange`). See
-# JCM_SUPPORTED_REV's docstring in contract.py.
+# This commit is jax-gcm's 3.1.0 release (its `3.1.0` tag, and `jcm` 3.1.0 on
+# PyPI). JAX-ESM needs it for jax-gcm PR 1213, which publishes SPEEDY's land
+# and sea flux tiles on `SurfaceExchange`, with PR 1199 (SPEEDY's slab land)
+# and PR 1205 (`ForcingData.sea_ice_temperature`), and for PR 946 (ECHAM
+# physics traces under `jax_enable_x64`) and PR 911/914 (the wind vector on
+# `SurfaceExchange`). See JCM_SUPPORTED_REV's docstring in contract.py.
 #
 # The jittable Veros fork is pinned the same way: a branch name moves, and the
 # fork's `main` is a different commit from the one validated here. The
 # supported revision is VEROS_SUPPORTED_REV in `jem/components/veros/__init__.py`,
 # and tests/unit/test_veros_contract.py asserts that this value equals it.
 env:
-  JCM_REV: 9764c56b36cd71b55c644aeb93cb787eb8c4db97
+  JCM_REV: ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b
   VEROS_REV: 180366b73b0fc1938b3db8fbdb5426bc546905c6
 
 jobs:
@@ -100,9 +101,9 @@ jobs:
       uses: actions/checkout@v4
       with:
         repository: climate-analytics-lab/jax-gcm
-        # The supported revision is ahead of the newest jcm on PyPI, so this
-        # checkout is the only thing that satisfies jax-esm's `jcm` floor;
-        # pinned, see the JCM_REV comment at the top of this workflow.
+        # The checkout, not PyPI's `jcm`, is what the tests run against, so
+        # that it is exactly the supported revision; pinned, see the JCM_REV
+        # comment at the top of this workflow.
         ref: ${{ env.JCM_REV }}
         path: jax-gcm
 
@@ -120,8 +121,8 @@ jobs:
 
     - name: Install dependencies
       # jax-gcm goes in FIRST: installing it editable registers `jcm 3.1.0`
-      # with pip, so the `jcm>=3.1.0` requirement of jax-esm resolves against
-      # the checkout instead of failing to find it on PyPI.
+      # with pip, so the `jcm` requirement of jax-esm is already met by the
+      # checkout and pip does not replace it with a release from PyPI.
       run: |
         python -m pip install --upgrade pip
         pip install -e ./jax-gcm
@@ -316,8 +317,8 @@ jobs:
         python-version: "3.11"
 
     - name: Install dependencies
-      # Same ordering as the test job: jax-gcm first so that `jcm>=3.1.0`
-      # resolves against the checkout instead of failing to find it on PyPI.
+      # Same ordering as the test job: jax-gcm first, so that the `jcm`
+      # requirement is met by the checkout and not by a release from PyPI.
       run: |
         python -m pip install --upgrade pip
         pip install -e ./jax-gcm

@@ -50,14 +50,15 @@ WORKDIR /app
 
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel
 
-# Install jax-gcm at JCM_SUPPORTED_REV (jem/components/jcm/contract.py) first:
-# that revision is ahead of the newest jcm on PyPI, which JEM cannot import
-# against, so the source checkout is what satisfies JEM's `jcm` requirement.
+# Install jax-gcm at JCM_SUPPORTED_REV (jem/components/jcm/contract.py) first,
+# so that the image runs exactly the revision JEM is tested against: with it
+# installed, JEM's `jcm` requirement is already met and pip does not fetch
+# another release from PyPI.
 # `tests/unit/test_jcm_contract.py` keeps this sha equal to the contract's.
 # Keeping this before `COPY .` caches jax-gcm's dependencies across local
 # edits; a jax-gcm checkout placed at `_deps/jax-gcm` in the build context
 # replaces `/opt/jax-gcm` in the step after `COPY . /app`.
-ARG JCM_REV=9764c56b36cd71b55c644aeb93cb787eb8c4db97
+ARG JCM_REV=ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b
 RUN git clone https://github.com/climate-analytics-lab/jax-gcm.git /opt/jax-gcm \
     && (git -C /opt/jax-gcm checkout "origin/${JCM_REV}" 2>/dev/null \
         || git -C /opt/jax-gcm checkout "${JCM_REV}") \

@@ -6,13 +6,13 @@ Install jem Locally
 
 ``jem`` depends on ``jcm`` (`jax-gcm
 <https://github.com/climate-analytics-lab/jax-gcm>`__). For development, install
-the sibling checkout in editable mode *first*, so the released wheel does not
-shadow it:
+the sibling checkout in editable mode *first*, at the revision the gates run
+against, so that ``pip`` does not fetch a released wheel in its place:
 
 .. code-block:: bash
 
    git clone https://github.com/climate-analytics-lab/jax-gcm.git
-   git -C jax-gcm checkout 9764c56b36cd71b55c644aeb93cb787eb8c4db97   # JCM_SUPPORTED_REV
+   git -C jax-gcm checkout ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b   # JCM_SUPPORTED_REV
    pip install -e ./jax-gcm
 
    git clone https://github.com/climate-analytics-lab/jax-esm.git
@@ -137,5 +137,31 @@ This runs all of them (a few minutes each on a CPU; the per-notebook timeout
 is 1800 s) and writes whatever the notebooks write under
 ``docs/source/examples/``, never into ``examples/``. Read the Docs builds from
 ``.readthedocs.yaml``, which installs jax-gcm from source at the revision in
-``JCM_SUPPORTED_REV`` before the project (``jcm>=3.1.0`` is not on PyPI) and
-does not execute the notebooks.
+``JCM_SUPPORTED_REV`` before the project, so that the pages are built from
+the supported revision, and does not execute the notebooks.
+
+Cutting a release
+-----------------
+
+A release is a version, a tag and a GitHub release; publishing the GitHub
+release is what uploads to PyPI (``.github/workflows/publish.yml``, by trusted
+publishing, so there is no token to keep).
+
+1. Check the jax-gcm pin is a jax-gcm *release* (``JCM_SUPPORTED_REV`` in
+   :mod:`jem.components.jcm.contract`): ``pip install jax-esm`` takes ``jcm``
+   from PyPI, so a release cut against an unreleased revision installs
+   something the gates never ran at.
+2. Set ``jem.__version__`` (``jem/__init__.py``), the one place the version is
+   written. A release candidate is ``X.Y.ZrcN`` and is still beta; a final
+   release has no suffix and is stable. ``test_the_declared_status_follows_the_version``
+   then names everything that repeats the stage in words -- the classifier in
+   ``pyproject.toml``, the README badge, the front page of these docs, and the
+   ``--pre`` in the install command of ``README.md`` and
+   :doc:`getting_started`, which a final release drops.
+3. Merge that to ``main`` with the gates green, including the ``package`` job
+   of ``publish.yml``, which builds the distributions and installs the wheel
+   into a clean environment on every pull request.
+4. Create a GitHub release on that commit whose tag is the version exactly
+   (``1.0.0rc1``, ``1.0.0``), marked as a pre-release for a release candidate.
+   The workflow refuses a tag that is not ``jem.__version__`` before anything
+   is uploaded: a PyPI version cannot be replaced once it exists.

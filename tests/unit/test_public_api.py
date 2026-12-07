@@ -211,12 +211,15 @@ def test_importing_jem_does_not_import_configurations():
 
 
 def test_the_declared_status_follows_the_version():
-    """The classifier, the README badge and the docs agree with ``__version__``.
+    """The classifier, the README badge, the docs and the install command
+    agree with ``__version__``.
 
     The version is the one place the project's maturity is decided -- an
-    ``a``/``b``/``rc`` segment, or none -- and three other places repeat it in
-    words. A release that bumps the version and leaves one of them behind
-    publishes a 1.0 that calls itself alpha, which is what this guards.
+    ``a``/``b``/``rc`` segment, or none -- and four other places repeat it. A
+    release that bumps the version and leaves one of them behind publishes a
+    1.0 that calls itself alpha, or tells a reader to ``pip install`` a
+    pre-release without the ``--pre`` that pip needs to find one (or with it,
+    once there is a final release it would skip past for a newer candidate).
     """
     stage = re.fullmatch(r"\d+(?:\.\d+)*(?:(a|b|rc)\d+)?", jem.__version__)
     assert stage is not None, f"unrecognised version {jem.__version__!r}"
@@ -241,3 +244,11 @@ def test_the_declared_status_follows_the_version():
     others = {"alpha", "beta", "stable"} - {word}
     assert f"JEM is {word} software" in front_page
     assert not any(f"JEM is {other} software" in front_page for other in others)
+
+    command = "pip install jax-esm" if word == "stable" else "pip install --pre jax-esm"
+    for page in ("README.md", "docs/source/getting_started.rst"):
+        installs = re.findall(r"pip install (?:--pre )?jax-esm\b(?!\[)", (root / page).read_text())
+        assert installs == [command], (
+            f"{page} installs with {installs}, but {jem.__version__} is {word}:"
+            f" the command is `{command}`."
+        )

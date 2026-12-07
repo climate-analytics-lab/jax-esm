@@ -1,15 +1,16 @@
 """The jax-gcm revision JAX-ESM is supported against, and the names it calls.
 
 JAX-ESM (``jem``) is built on jax-gcm (``jcm``) but lives in its own
-repository and is installed against a source checkout of jax-gcm rather than a
-PyPI release. Without a recorded pin, "which jax-gcm does this work with?" has
-no answer, and a rename on the jax-gcm side shows up as an ``AttributeError``
-or a ``KeyError`` deep inside a coupled run instead of at import time.
+repository and is released on its own schedule. Without a recorded pin, "which
+jax-gcm does this work with?" has no answer, and a rename on the jax-gcm side
+shows up as an ``AttributeError`` or a ``KeyError`` deep inside a coupled run
+instead of at import time.
 
 This module is the single place that records both halves of that contract:
 
-``JCM_SUPPORTED_REV`` / ``JCM_SUPPORTED_VERSION``
-    the jax-gcm revision every JAX-ESM gate runs against;
+``JCM_SUPPORTED_REV`` / ``JCM_SUPPORTED_VERSION`` / ``JCM_UNSUPPORTED_VERSION``
+    the jax-gcm revision every JAX-ESM gate runs against, and the range of
+    releases ``pip install jax-esm`` may resolve ``jcm`` to;
 ``JCM_INTEGRATION_POINTS``
     every jax-gcm name JAX-ESM reaches for, one entry per name, with what it
     is used for.
@@ -23,18 +24,25 @@ covers, so the list cannot fall behind the code, and it asserts that the
 revision the CI workflow checks out is this one, so the pin and the workflow
 cannot drift apart.
 
-Why a ``dev`` revision rather than a release
---------------------------------------------
-``JCM_SUPPORTED_REV`` is ``9764c56b36cd71b55c644aeb93cb787eb8c4db97``. A sha is
-the most precise thing there is to name; ``pyproject.toml``'s ``jcm`` floor,
-:data:`JCM_SUPPORTED_VERSION`, is the loosest true statement of the same
-fact, since jax-gcm's version string is bumped only at release. It is still
-load-bearing: it is what stops ``pip`` resolving to an older jcm release on
-PyPI that this package cannot import against.
+Which revision, and why a sha
+-----------------------------
+``JCM_SUPPORTED_REV`` is ``ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b``, the commit
+jax-gcm's ``3.1.0`` tag names and the one its ``jcm`` 3.1.0 on PyPI was built
+from. It is recorded as a sha, not as the tag, because a sha is the most
+precise thing there is to name: it is what ``actions/checkout`` and the
+install instructions check out, and what ``git rev-parse`` in a jax-gcm
+checkout can be compared against directly. ``pyproject.toml``'s ``jcm``
+requirement is the looser statement of the same fact a user's ``pip`` can act
+on: at least :data:`JCM_SUPPORTED_VERSION`, because an older release cannot be
+imported against, and below :data:`JCM_UNSUPPORTED_VERSION`, jax-gcm's next
+major version, because that is where jax-gcm makes its breaking changes.
 
-The policy, stated once here: the pin is a commit on jax-gcm's ``dev`` branch
-(a merge commit there is fine: it is a point on ``dev`` that jax-gcm
-merged as a whole) that this repository's own gates -- the
+The policy, stated once here: the pin is a jax-gcm release whenever one
+contains everything JAX-ESM needs, and a JAX-ESM release is only ever cut
+against one, so that what ``pip install jax-esm`` resolves is what the gates
+ran at. Between releases the pin may move ahead to a commit on jax-gcm's
+``dev`` branch (a merge commit there is fine: it is a point on ``dev`` that
+jax-gcm merged as a whole) that this repository's own gates -- the
 required CI jobs, which check out exactly ``JCM_SUPPORTED_REV`` -- have been
 run against and pass on. A commit is chosen because those gates pass at it,
 not because a pull request that JAX-ESM wanted merged there. The two things
@@ -42,11 +50,11 @@ the policy rules out are a sha that is not on ``dev`` (a pull-request branch
 head, which may never be merged or may be rewritten) and ``dev``'s tip taken
 at bump time without running the gates at it, which can carry commits this
 repository has never been run against. When a tagged jax-gcm release
-finally contains this revision, replace the sha with the tag and raise the
-``pyproject.toml`` floor to match.
+contains such a revision, move the pin to the release's commit and raise the
+``pyproject.toml`` floor to its version.
 
-The current pin is a ``dev`` merge commit -- the merge of jax-gcm#1213 -- and the
-required CI jobs run at exactly it, so it satisfies the policy. It publishes
+The current pin is the 3.1.0 release, and the required CI jobs run at exactly
+it. It publishes
 SPEEDY's land and sea flux tiles and a coupled sea ice's forcing on
 ``SurfaceExchange``. It carries jax-gcm#1199 (SPEEDY's own slab land,
 ``land_model.f90``, as ``SpeedySurfaceFlux``'s default) and jax-gcm#1205
@@ -87,15 +95,14 @@ Current behaviour a JEM user must know:
 
 How to bump the pin
 -------------------
-1. Change ``JCM_SUPPORTED_REV`` (and ``JCM_SUPPORTED_VERSION``, if jax-gcm's
-   version string moved) here, and update the "why" paragraph above to say what
-   the new revision brings.
+1. Change ``JCM_SUPPORTED_REV`` (and ``JCM_SUPPORTED_VERSION`` and
+   ``JCM_UNSUPPORTED_VERSION``, if jax-gcm's version string moved) here, and
+   update the "why" paragraph above to say what the new revision brings.
 2. Change ``JCM_REV`` in ``.github/workflows/tests.yml`` and in the
-   ``Dockerfile`` to the same sha, the sha in the install instructions
-   (``README.md``, ``docs/source/getting_started.rst``,
-   ``docs/source/developers.rst``), and the ``jcm`` floor in
-   ``pyproject.toml`` if the version moved -- ``test_jcm_contract.py`` fails
-   on each one that disagrees.
+   ``Dockerfile`` to the same sha, the sha ``.readthedocs.yaml`` installs,
+   the sha in the development install (``docs/source/developers.rst``), and
+   the ``jcm`` requirement in ``pyproject.toml`` if the version moved --
+   ``test_jcm_contract.py`` fails on each one that disagrees.
 3. Run ``pytest tests/unit/test_jcm_contract.py``; any integration point the
    new revision renamed or removed fails there, with the name, before it can
    fail inside a run. Fix the adapter and update the entry in the same change.
@@ -110,9 +117,9 @@ from typing import NamedTuple
 #: ``actions/checkout`` needs and what ``git rev-parse`` in a jax-gcm checkout
 #: can be compared against directly.
 #:
-#: This ``dev`` commit is validated as a whole against this repository's own
-#: gates -- see "Why a ``dev`` revision rather than a release" above.
-JCM_SUPPORTED_REV = "9764c56b36cd71b55c644aeb93cb787eb8c4db97"
+#: This is the commit of jax-gcm's 3.1.0 release, validated as a whole against
+#: this repository's own gates -- see "Which revision, and why a sha" above.
+JCM_SUPPORTED_REV = "ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b"
 
 #: The version string ``jcm`` reports at :data:`JCM_SUPPORTED_REV`. jax-gcm's
 #: version is only bumped at release, so it is a weaker statement than the sha
@@ -124,6 +131,14 @@ JCM_SUPPORTED_REV = "9764c56b36cd71b55c644aeb93cb787eb8c4db97"
 #: to another revision is stale, which is exactly the situation a pin bump
 #: creates.
 JCM_SUPPORTED_VERSION = "3.1.0"
+
+#: The first jax-gcm version ``pyproject.toml``'s ``jcm`` requirement
+#: excludes: the major version after :data:`JCM_SUPPORTED_VERSION`'s. jax-gcm
+#: makes its breaking changes at a major version, so every release below this
+#: one is expected to keep the names in :data:`JCM_INTEGRATION_POINTS`, and
+#: the first one that may not is kept out of a ``pip install jax-esm`` until
+#: JAX-ESM has been run against it and the pin bumped.
+JCM_UNSUPPORTED_VERSION = "4.0"
 
 
 class IntegrationPoint(NamedTuple):

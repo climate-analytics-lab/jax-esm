@@ -3,8 +3,8 @@
 A fully differentiable Earth-system coupler in JAX.
 
 [![Tests](https://github.com/climate-analytics-lab/jax-esm/actions/workflows/tests.yml/badge.svg)](https://github.com/climate-analytics-lab/jax-esm/actions/workflows/tests.yml)
-[![Docs](https://img.shields.io/badge/docs-source-blue)](docs/source/index.rst)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Docs](https://img.shields.io/badge/docs-source-blue)](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/index.rst)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/climate-analytics-lab/jax-esm/blob/main/LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Status: Beta](https://img.shields.io/badge/status-beta-yellow)
 
@@ -17,9 +17,9 @@ into one JIT-compiled, end-to-end differentiable `jax.lax.scan` trajectory.
 Every component's physical parameters travel in the scan carry as pytrees, so
 `jax.grad` reaches them through a whole coupled run: calibration against
 observations, hybrid physics-ML and sensitivity studies, with no adjoint
-model to write. [`docs/source/python_api.md`](docs/source/python_api.md)
+model to write. [`docs/source/python_api.md`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/python_api.md)
 shows `jax.grad` of a coupled run with respect to a component parameter, and
-[this notebook](examples/01_basic/03_aquaplanet_response_to_SST_perturbation_using_gradient.ipynb)
+[this notebook](https://github.com/climate-analytics-lab/jax-esm/blob/main/examples/01_basic/03_aquaplanet_response_to_SST_perturbation_using_gradient.ipynb)
 differentiates a coupled run with respect to its initial sea surface
 temperature (a tangent-linear sensitivity with `jax.jvp`).
 
@@ -35,22 +35,24 @@ temperature (a tangent-linear sensitivity with `jax.jvp`).
   coupled model from Hydra config groups, with named configurations from an
   aquaplanet slab ocean to a Veros Earth.
 
-![Surface specific humidity from a coupled JCM/slab-ocean run](gallery/JCM_SOM_demo.gif)
+![Surface specific humidity from a coupled JCM/slab-ocean run](https://github.com/climate-analytics-lab/jax-esm/raw/main/gallery/JCM_SOM_demo.gif)
 
 ## Installation
 
-JAX-ESM is developed and tested against **one** jax-gcm revision, recorded in
-[`jem/components/jcm/contract.py`](jem/components/jcm/contract.py). That
-revision is ahead of the newest jax-gcm release on PyPI (`jcm` 3.0.0, which
-JAX-ESM cannot run against), so install jax-gcm from source first:
+```bash
+pip install --pre jax-esm
+```
+
+This installs `jem` and the jax-gcm it runs on (`jcm` from PyPI). `--pre` is
+needed while 1.0 is a release candidate. JAX-ESM is tested against **one**
+jax-gcm release, 3.1.0, recorded in
+[`jem/components/jcm/contract.py`](https://github.com/climate-analytics-lab/jax-esm/blob/main/jem/components/jcm/contract.py) with every
+jax-gcm name JAX-ESM calls.
+
+The Veros configurations also need the jittable Veros fork, which is not on
+PyPI:
 
 ```bash
-git clone https://github.com/climate-analytics-lab/jax-gcm
-cd jax-gcm && git checkout 9764c56b36cd71b55c644aeb93cb787eb8c4db97 && pip install -e "." && cd ..
-
-git clone https://github.com/climate-analytics-lab/jax-esm
-cd jax-esm && pip install -e "." && cd ..
-
 # Optional: the jittable Veros fork, only needed for the Veros configurations.
 # Check out the revision CI tests (the fork's `main` is a different commit).
 # Veros is used from the checkout, as in CI: install its pinned requirements
@@ -60,9 +62,10 @@ cd veros-jittable && git checkout 180366b73b0fc1938b3db8fbdb5426bc546905c6 && pi
 export PYTHONPATH="$PWD:$PYTHONPATH"
 ```
 
-See [`docs/source/getting_started.rst`](docs/source/getting_started.rst) for
-the full install and [`docs/source/developers.rst`](docs/source/developers.rst)
-for a development install and the test/lint gates.
+See [`docs/source/getting_started.rst`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/getting_started.rst) for
+the install from a checkout and
+[`docs/source/developers.rst`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/developers.rst) for a development
+install and the test/lint gates.
 
 ## Quick start
 
@@ -127,10 +130,10 @@ above runs SPEEDY's reference values; see the note under the named
 configurations below), and `short_run` integrates 2 days where the script above
 integrates 10. Both step the atmosphere at 30 minutes. To reproduce the
 configuration from Python, load it with `jem.configurations`
-([`docs/source/python_api.md`](docs/source/python_api.md)).
+([`docs/source/python_api.md`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/python_api.md)).
 
-See [`docs/source/getting_started.rst`](docs/source/getting_started.rst) for
-the overrides, and [`docs/source/python_api.md`](docs/source/python_api.md)
+See [`docs/source/getting_started.rst`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/getting_started.rst) for
+the overrides, and [`docs/source/python_api.md`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/python_api.md)
 for the complete construction (the declarative exchange table, parameters,
 long runs and checkpoints).
 
@@ -159,7 +162,7 @@ Named configurations (`python -m jem.main +configuration=<name>`, or
 `aquaplanet-slab-echam`, `aquaplanet-slab-mixed-grid`, `earth-slab`,
 `earth-slab-echam`, `earth-slab-winton`, `veros-double-drake` and
 `veros-earth`.
-[Examples](docs/source/examples.rst)
+[Examples](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/examples.rst)
 tabulates what each couples and its command.
 
 Every named configuration takes its atmosphere whole from a jax-gcm
@@ -180,26 +183,26 @@ from Python `jem.configurations.load("<name>")`.
 Also:
 
 - `jem.adjoint` — gradients of long, high-resolution runs with host-memory
-  checkpoints ([design note](docs/source/design/differentiating_long_runs.md)).
+  checkpoints ([design note](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/design/differentiating_long_runs.md)).
 - `jem.plot` — the helpers the notebooks share: opening a run's output, area
   means, maps and animations (maps need the `plot` extra).
 - `jem.accumulate` — in-scan reductions such as `monthly_mean`.
 
 ## Documentation
 
-- [Getting started](docs/source/getting_started.rst) — install, your first coupled run, the command line
-- [Python API](docs/source/python_api.md) — the complete direct-Python construction
-- [Design notes](docs/source/design.rst) — the coupling core, carry and clock, exchangers, chunked runs and checkpoints, configuration
-- [Adding a component](docs/source/adding_a_component.rst) — wrapping an external model to join a coupled run
-- [Examples](docs/source/examples.rst) — every named configuration with its command, and the example notebooks
-- [Known limitations](docs/source/issues.rst) — what 1.0 does not do, and the consequence of each
+- [Getting started](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/getting_started.rst) — install, your first coupled run, the command line
+- [Python API](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/python_api.md) — the complete direct-Python construction
+- [Design notes](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/design.rst) — the coupling core, carry and clock, exchangers, chunked runs and checkpoints, configuration
+- [Adding a component](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/adding_a_component.rst) — wrapping an external model to join a coupled run
+- [Examples](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/examples.rst) — every named configuration with its command, and the example notebooks
+- [Known limitations](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/issues.rst) — what 1.0 does not do, and the consequence of each
 
 ## Contributing
 
-See [`docs/source/developers.rst`](docs/source/developers.rst) for a
+See [`docs/source/developers.rst`](https://github.com/climate-analytics-lab/jax-esm/blob/main/docs/source/developers.rst) for a
 development install and the gates (`ruff`, `pytest`, `mypy`) that must pass
 before a pull request, and `CLAUDE.md` for the project's conventions.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/climate-analytics-lab/jax-esm/blob/main/LICENSE).

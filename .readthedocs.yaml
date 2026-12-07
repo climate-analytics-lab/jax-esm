@@ -12,22 +12,21 @@ build:
     - pandoc
     - rsync
   jobs:
-    # Replaces Read the Docs' own `pip install` step, because the project
-    # cannot be installed by `pip install .` alone: JAX-ESM requires
-    # `jcm>=3.1.0`, which is not on PyPI (its newest release is older), so
-    # jax-gcm has to be installed from source first, at the revision JAX-ESM
-    # is supported against (JCM_SUPPORTED_REV in
-    # jem/components/jcm/contract.py; tests/unit/test_jcm_contract.py asserts
-    # that this sha is the same one). With jcm installed, the requirement is
-    # already satisfied when the project is installed. `[plot]` is what
-    # `jem.plot` imports, so that its API page renders.
+    # Replaces Read the Docs' own `pip install` step, so that the API pages
+    # are built from exactly the jax-gcm JAX-ESM is supported against
+    # (JCM_SUPPORTED_REV in jem/components/jcm/contract.py;
+    # tests/unit/test_jcm_contract.py asserts that this sha is the same one)
+    # and not from whichever `jcm` release PyPI serves inside the range
+    # `pyproject.toml` allows. With jcm installed, the requirement is already
+    # satisfied when the project is installed. `[plot]` is what `jem.plot`
+    # imports, so that its API page renders.
     #
     # The jittable Veros fork that `jem.components.veros*` import is not on
     # PyPI either; docs/source/conf.py mocks `veros` when it is not importable,
     # which is the case here.
     install:
       - python -m pip install --upgrade pip
-      - python -m pip install "git+https://github.com/climate-analytics-lab/jax-gcm@9764c56b36cd71b55c644aeb93cb787eb8c4db97"
+      - python -m pip install "git+https://github.com/climate-analytics-lab/jax-gcm@ae59369b2564ee0e67efad3c3b9bb8b3355b5c7b"
       - python -m pip install ".[plot]"
       - python -m pip install -r docs/requirements.txt
     # docs/source/examples/ only exists once `examples/` has been copied in, and

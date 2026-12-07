@@ -143,15 +143,14 @@ Runs, output and checkpoints
 Installation
 ------------
 
-**jax-gcm has to be installed from source at a pinned revision.**
-    JAX-ESM is tested against one jax-gcm revision
-    (``JCM_SUPPORTED_REV`` in :mod:`jem.components.jcm.contract`), which is
-    ahead of the newest release on PyPI (``jcm`` 3.0.0, which JAX-ESM cannot
-    run against). JAX-ESM requires ``jcm>=3.1.0``, so until jax-gcm 3.1.0 is
-    released ``pip install jax-esm`` stops with "no matching distribution for
-    jcm>=3.1.0": clone jax-gcm, check out the revision, install it, then
-    install JAX-ESM (:doc:`getting_started`). Only the pinned revision is
-    supported, since several unreleased revisions report 3.1.0.
+**Only one jax-gcm release is tested.**
+    JAX-ESM is tested against jax-gcm 3.1.0 (``JCM_SUPPORTED_REV`` in
+    :mod:`jem.components.jcm.contract`) and requires ``jcm>=3.1.0,<4.0``:
+    3.0.0 lacks names JAX-ESM imports, and 4.0 is where jax-gcm may remove
+    them. Consequence: ``pip install jax-esm`` can resolve ``jcm`` to a later
+    3.x release that JAX-ESM has not been run against. If a coupled run then
+    fails inside ``jcm``, install the tested release
+    (``pip install jcm==3.1.0``).
 
 **``jax`` is capped below 0.11.2.**
     jax 0.11.2 removed ``jax.experimental.hijax.HiPrimitive``, which every
